@@ -1,10 +1,13 @@
 use std::io::{self, Write};
 use std::iter;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::thread;
 use anyhow::Result;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use unicode_width::UnicodeWidthStr;
 use crossbeam_channel::{unbounded, Receiver as CrossbeamReceiver, RecvTimeoutError};
 use termion::{
@@ -371,13 +374,19 @@ pub fn run_ui(rx: Receiver<Message>, sources: Sources) -> Result<()> {
     // Restores the terminal when this function returns, however that happens
     let _guard = TerminalGuard::enter(&mut stdout)?;
 
+    // Quit normally when asked to stop, so the command and terminal are cleaned up
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+
     let mut terminal = Terminal::new(TermionBackend::new(stdout))?;
     let events = spawn_input_handler();
     let mut app = App::new(sources);
     let mut drawn_size = None;
     let mut changed = true;
 
-    loop {
+    while !stop.load(Ordering::Relaxed) {
         let received = app.ingest(&rx);
         changed |= app.check_process();
 
@@ -405,6 +414,7 @@ pub fn run_ui(rx: Receiver<Message>, sources: Sources) -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
