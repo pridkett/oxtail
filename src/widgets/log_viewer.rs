@@ -2,10 +2,10 @@ use std::sync::LazyLock;
 
 use ratatui::{
     buffer::Buffer,
-    layout::{Alignment, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{block::Title, Block, Borders, Paragraph, Widget},
+    widgets::{Block, Borders, Paragraph, Widget},
 };
 
 use regex::Regex;
@@ -337,10 +337,7 @@ impl LogViewer {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(Span::styled(title, title_style))
-            .title(
-                Title::from(Span::styled(status.to_string(), title_style))
-                    .alignment(Alignment::Right),
-            );
+            .title_top(Line::styled(status.to_string(), title_style).right_aligned());
         Paragraph::new(lines).block(block).render(area, buf);
 
         if !self.following && inner.height > 0 {
@@ -576,12 +573,12 @@ mod tests {
         viewer.render(area, &mut buf, Content { logs, settings }, "");
         let rows = (1..6)
             .map(|y| {
-                let row: String = (1..29).map(|x| buf.get(x, y).symbol.clone()).collect();
+                let row: String = (1..29).map(|x| buf[(x, y)].symbol().to_string()).collect();
                 row.trim().to_string()
             })
             .collect();
         let highlighted = (1..6)
-            .position(|y| buf.get(28, y).modifier.contains(Modifier::REVERSED));
+            .position(|y| buf[(28, y)].modifier.contains(Modifier::REVERSED));
         (rows, highlighted)
     }
 

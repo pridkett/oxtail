@@ -24,7 +24,7 @@ use ratatui::{
     backend::TermionBackend,
     buffer::Buffer,
     layout::{Constraint, Direction, Layout},
-    layout::Rect,
+    layout::{Rect, Size},
     style::{Color, Style},
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph},
@@ -118,11 +118,9 @@ fn to_reply(value: impl Serialize) -> Reply {
 /// step before drawing, so nothing gets around it.
 fn remove_control_characters(buffer: &mut Buffer) {
     for cell in &mut buffer.content {
-        if cell.symbol.contains(char::is_control) {
-            cell.symbol.retain(|c| !c.is_control());
-            if cell.symbol.is_empty() {
-                cell.symbol.push(' ');
-            }
+        if cell.symbol().contains(char::is_control) {
+            let symbol = cell.symbol().replace(char::is_control, "");
+            cell.set_symbol(if symbol.is_empty() { " " } else { &symbol });
         }
     }
 }
@@ -311,7 +309,7 @@ impl App {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(f.size());
+            .split(f.area());
 
         let content = Content { logs: &self.logs, settings: &self.settings };
         self.viewer
@@ -325,7 +323,7 @@ impl App {
         f.render_widget(self.prompt.clone(), chunks[1]);
         if let Some(column) = self.prompt.cursor_column() {
             let last_column = chunks[1].right().saturating_sub(1);
-            f.set_cursor((chunks[1].x + column).min(last_column), chunks[1].y);
+            f.set_cursor_position(((chunks[1].x + column).min(last_column), chunks[1].y));
         }
     }
 
@@ -355,7 +353,7 @@ impl App {
     }
 
     /// Handle an input event. Breaks when it's time to quit.
-    fn handle_event(&mut self, event: Event, size: Rect) -> ControlFlow<()> {
+    fn handle_event(&mut self, event: Event, size: Size) -> ControlFlow<()> {
         match event {
             Event::Key(key) if self.prompt.is_active() => self.handle_prompt_key(key),
             Event::Key(key) if self.help.is_some() => self.handle_help_key(key),
@@ -524,7 +522,7 @@ impl App {
         }
     }
 
-    fn handle_mouse(&mut self, mouse: MouseEvent, size: Rect) {
+    fn handle_mouse(&mut self, mouse: MouseEvent, size: Size) {
         if let Some(help) = &mut self.help {
             match mouse {
                 MouseEvent::Press(MouseButton::WheelUp, _, _) => help.scroll_up(3),
@@ -623,7 +621,7 @@ mod tests {
 
     fn press(app: &mut App, keys: &str) {
         for key in keys.chars() {
-            let _ = app.handle_event(Event::Key(Key::Char(key)), Rect::new(0, 0, 80, 24));
+            let _ = app.handle_event(Event::Key(Key::Char(key)), Size::new(80, 24));
         }
     }
 
@@ -689,7 +687,7 @@ mod tests {
         let mut screen = |app: &mut App| {
             terminal.draw(|f| app.draw(f)).unwrap();
             let cells = &terminal.backend().buffer().content;
-            cells.iter().map(|cell| cell.symbol.as_str()).collect::<String>()
+            cells.iter().map(|cell| cell.symbol()).collect::<String>()
         };
         press(&mut app, "?");
         assert!(screen(&mut app).contains("Getting started"));
@@ -736,7 +734,7 @@ mod tests {
             app.settings.show_raw = raw;
             terminal.draw(|f| app.draw(f)).unwrap();
             let cells = &terminal.backend().buffer().content;
-            assert!(cells.iter().all(|cell| !cell.symbol.contains(char::is_control)));
+            assert!(cells.iter().all(|cell| !cell.symbol().contains(char::is_control)));
         }
     }
 }
