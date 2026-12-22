@@ -25,12 +25,12 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
                 return CommandResult::Error("Source name required".to_string());
             }
             
-            let source_name = parts[1];
+            let source_name = &parts[1..].join(" ");
             if source_name == "all" {
-                settings.set_all_sources_visibility(true);
+                settings.sources.set_all(true);
                 CommandResult::Success(())
             } else {
-                settings.get_source_config(source_name).visible = true;
+                settings.sources.set(source_name, true);
                 CommandResult::Success(())
             }
         },
@@ -40,12 +40,12 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
                 return CommandResult::Error("Source name required".to_string());
             }
             
-            let source_name = parts[1];
+            let source_name = &parts[1..].join(" ");
             if source_name == "all" {
-                settings.set_all_sources_visibility(false);
+                settings.sources.set_all(false);
                 CommandResult::Success(())
             } else {
-                settings.get_source_config(source_name).visible = false;
+                settings.sources.set(source_name, false);
                 CommandResult::Success(())
             }
         },

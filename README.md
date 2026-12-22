@@ -19,8 +19,8 @@ Oxtail is a terminal user interface application for viewing logs. It uses [ratat
 
 Press `:` to enter command mode, where you can type commands to modify the display:
 
-- `:show_source stdout/stderr/all` - Show logs from the specified source.
-- `:hide_source stdout/stderr/all` - Hide logs from the specified source.
+- `:show_source stdout/stderr/stdin/<filename>/all` - Show logs from the specified source.
+- `:hide_source stdout/stderr/stdin/<filename>/all` - Hide logs from the specified source.
 - `:show_meta time/source/lines/filetype` - Show the specified metadata.
 - `:hide_meta time/source/lines/filetype` - Hide the specified metadata.
 - `:q` or `:quit` - Exit the application.
