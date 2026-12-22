@@ -5,6 +5,8 @@ on:
   push:
     tags:
       - 'v*'
+  # Builds and packages everything without publishing any of it
+  workflow_dispatch:
 
 jobs:
   test:
@@ -24,6 +26,9 @@ jobs:
         with:
           command: test
           args: --verbose
+
+      - name: Check that the crate can be published
+        run: cargo publish --dry-run --locked
 
   build:
     name: Build Release for ${{ matrix.target.name }}
@@ -82,10 +87,6 @@ jobs:
         if: matrix.cross
         run: cargo install cross
       
-      - name: Install cargo-deb
-        if: contains(matrix.os, 'ubuntu')
-        run: cargo install cargo-deb
-      
       - name: Build with cargo (native)
         if: ${{ !matrix.cross }}
         run: cargo build --release --verbose --target ${{ matrix.target.triple }}
@@ -114,9 +115,10 @@ jobs:
       
       - name: Set environment variables
         run: |
-          echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+          VERSION=$(grep -m 1 '^version =' Cargo.toml | cut -d '"' -f 2)
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
           echo "GITHUB_REPO_NAME=$(basename $GITHUB_REPOSITORY)" >> $GITHUB_ENV
-          echo "YEAR_RANGE=2024-2025" >> $GITHUB_ENV
+          echo "YEAR_RANGE=2025" >> $GITHUB_ENV
           echo "MAINTAINER=Patrick Wagstrom <patrick@wagstrom.net>" >> $GITHUB_ENV
           echo "HOMEPAGE=https://github.com/pridkett/oxtail" >> $GITHUB_ENV
 
@@ -156,27 +158,16 @@ jobs:
       - name: Create Debian package
         if: contains(matrix.os, 'ubuntu')
         run: |
-          # Get version without 'v' prefix
-          VERSION=${GITHUB_REF#refs/tags/v}
-          
-          # For native builds
-          if [ "${{ matrix.cross }}" = "false" ]; then
-            cargo deb --target ${{ matrix.target.triple }} --no-build
-          else
-            # For cross-compiled builds, we need to manually create the deb
-            mkdir -p debian/DEBIAN
-            mkdir -p debian/usr/bin
-            
-            # Copy binary to package directory
-            cp target/${{ matrix.target.triple }}/release/${{ matrix.binary_name }} debian/usr/bin/
-            chmod 755 debian/usr/bin/${{ matrix.binary_name }}
+          mkdir -p debian/usr/bin
+          cp target/${{ matrix.target.triple }}/release/${{ matrix.binary_name }} debian/usr/bin/
+          chmod 755 debian/usr/bin/${{ matrix.binary_name }}
 
-            # Build the package
-            dpkg-deb --build -Zgzip debian
-            
-            # Rename the package
-            mv debian.deb oxtail_${VERSION}_${{ matrix.target.deb_arch }}.deb
-          fi
+          mkdir -p debian/usr/share/doc/oxtail
+          mv debian/DEBIAN/copyright debian/usr/share/doc/oxtail/
+
+          dpkg-deb --build --root-owner-group -Zgzip debian
+          mv debian.deb oxtail_${VERSION}_${{ matrix.target.deb_arch }}.deb
+          dpkg-deb --info oxtail_${VERSION}_${{ matrix.target.deb_arch }}.deb
           
           # Find the created .deb file
           DEB_FILE=$(find . -name "*.deb" | head -n 1)
@@ -199,7 +190,8 @@ jobs:
 
   publish-crates-io:
     name: Publish to crates.io
-    needs: test
+    needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
@@ -251,13 +243,18 @@ jobs:
 
       - name: Publish to crates.io
         if: steps.check_version.outputs.exists == 'false'
-        uses: actions-rs/cargo@v1
-        with:
-          command: publish
-          args: --token ${{ secrets.CRATES_IO_TOKEN }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::warning::CRATES_IO_TOKEN isn't set, so this wasn't published to crates.io"
+            exit 0
+          fi
+          cargo publish --locked
 
   create-release:
     name: Create GitHub Release
+    if: github.event_name == 'push'
     needs: [build, publish-crates-io]
     runs-on: ubuntu-latest
     permissions:
