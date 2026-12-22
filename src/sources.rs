@@ -1,10 +1,15 @@
+use std::sync::mpsc::SyncSender;
+
 use crate::log_entry::LogEntry;
 use crate::process_handler::Process;
+use crate::session::{Reply, Request, SessionServer};
 
 /// Sent to the UI by the threads that read each source
 pub enum Message {
     Entry(LogEntry),
     StdinClosed,
+    /// From another program, with where to send the reply
+    Request(Request, SyncSender<Reply>),
 }
 
 /// Everything oxtail is reading from
@@ -16,6 +21,10 @@ pub struct Sources {
     pub process: Option<Process>,
     /// How the process ended, if it has
     pub process_exit: Option<String>,
+    /// Given with --name
+    pub name: Option<String>,
+    /// Lets agents reach this session, unless that's turned off
+    pub session: Option<SessionServer>,
 }
 
 fn state(running: bool) -> &'static str {
@@ -77,6 +86,15 @@ impl Sources {
         }
         details.extend(self.files.iter().map(|file| format!("file: {file}")));
         details
+    }
+
+    /// Whether and how agents can reach this session
+    pub fn session_note(&self) -> String {
+        match (&self.session, &self.name) {
+            (None, _) => "agents: no access".to_string(),
+            (Some(_), Some(name)) => format!("agents: can use session {name}"),
+            (Some(_), None) => format!("agents: can use session {}", std::process::id()),
+        }
     }
 }
 

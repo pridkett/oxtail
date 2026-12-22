@@ -4,6 +4,8 @@
 //! README's guide are all generated from here. Tests check that the keys and
 //! commands match what the program does, and that the README is up to date.
 
+use crate::mcp;
+
 /// A `:` command
 pub struct CommandDoc {
     /// The name, then any aliases
@@ -207,6 +209,11 @@ pub const TOPICS: &[Topic] = &[
         title: "Filters and searches",
         body: || PATTERNS.to_string(),
     },
+    Topic {
+        name: "mcp",
+        title: "Access for agents",
+        body: || format!("{MCP}\n{}", mcp::tools_markdown()),
+    },
 ];
 
 const START: &str = "\
@@ -261,6 +268,27 @@ A search goes to the first match from the current line on. If there isn't one, i
 match before it, so while following new lines you get the most recent match.
 
 Active filters are shown in the title. `:clear` removes them all.
+";
+
+const MCP: &str = "\
+AI agents can reach running oxtail sessions through [MCP](https://modelcontextprotocol.io). `oxtail \
+mcp` is the server. For Claude Code, add it with:
+
+```
+claude mcp add --scope user oxtail -- oxtail mcp
+```
+
+Other clients need a stdio server with the command `oxtail` and the argument `mcp`. Then start oxtail \
+as usual and ask your agent about the logs. If you run several, `--name api` gives one a name to use.
+
+Reading logs doesn't change your screen. When an agent changes the view or restarts the command, \
+oxtail tells you.
+
+Agents see everything in the logs, including any secrets, so start oxtail with `--no-mcp` to keep \
+them out. Sessions listen on a Unix socket in `~/.local/state/oxtail/sessions`, which only your user \
+can open. Set `OXTAIL_SESSIONS_DIR` to move it.
+
+The tools are:
 ";
 
 fn key_list(keys: &[KeyDoc]) -> String {

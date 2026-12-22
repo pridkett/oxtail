@@ -3,6 +3,7 @@ use std::sync::mpsc;
 use anyhow::{Result, Context};
 use std::path::PathBuf;
 use process_handler::Process;
+use session::SessionServer;
 use sources::Sources;
 mod process_handler;
 mod ui;
@@ -15,6 +16,9 @@ mod log_storage;
 mod widgets;
 mod file_watcher;
 mod line_reader;
+mod mcp;
+mod query;
+mod session;
 mod sources;
 mod stdin_reader;
 
@@ -29,6 +33,14 @@ struct Args {
     #[arg(long)]
     utc: bool,
 
+    /// A name for agents to call this session by
+    #[arg(long)]
+    name: Option<String>,
+
+    /// Don't let agents reach this session
+    #[arg(long)]
+    no_mcp: bool,
+
     /// The command to run followed by its arguments (after --)
     #[arg(last = true)]
     cmd: Vec<String>,
@@ -41,6 +53,8 @@ struct Args {
 enum Subcommand {
     /// Print the full guide, or the part about a command or topic
     Guide { name: Option<String> },
+    /// Give agents access to running sessions, as an MCP server on stdin and stdout
+    Mcp,
 }
 
 use std::io::{self, IsTerminal, Write};
@@ -50,6 +64,9 @@ use chrono::Local;
 fn main() -> Result<()> {
     let mut command = Args::command().after_long_help(docs::long_help());
     let args = Args::from_arg_matches(&command.get_matches_mut())?;
+    if let Some(Subcommand::Mcp) = args.subcommand {
+        return mcp::run();
+    }
     if let Some(Subcommand::Guide { name }) = args.subcommand {
         let text = match name {
             Some(name) => docs::help_on(&name).map_err(anyhow::Error::msg)?,
@@ -110,6 +127,14 @@ fn main() -> Result<()> {
         if has_stdin_pipe {
             stdin_reader::start_reading_stdin(tx.clone());
             sources.stdin_open = Some(true);
+        }
+
+        // Let agents in. This is an extra, so carry on without it if it fails.
+        sources.name = args.name;
+        if !args.no_mcp {
+            sources.session = session::sessions_folder()
+                .and_then(|folder| SessionServer::start(&folder, tx.clone()))
+                .ok();
         }
 
         // Spawn the specified process if a command was given

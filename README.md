@@ -6,7 +6,7 @@ March 2025
 
 Note: this project is almost entirely vibe coded after I got annoyed with lnav.
 
-Oxtail is a terminal log viewer. It follows files, piped input and the output of a command, and merges them into one searchable timeline ordered by the time in each line.
+Oxtail is a terminal log viewer. It follows files, piped input and the output of a command, and merges them into one searchable timeline ordered by the time in each line. AI agents can read the same logs over MCP.
 
 ## Installing
 
@@ -123,6 +123,31 @@ A search goes to the first match from the current line on. If there isn't one, i
 
 Active filters are shown in the title. `:clear` removes them all.
 
+## Access for agents
+
+AI agents can reach running oxtail sessions through [MCP](https://modelcontextprotocol.io). `oxtail mcp` is the server. For Claude Code, add it with:
+
+```
+claude mcp add --scope user oxtail -- oxtail mcp
+```
+
+Other clients need a stdio server with the command `oxtail` and the argument `mcp`. Then start oxtail as usual and ask your agent about the logs. If you run several, `--name api` gives one a name to use.
+
+Reading logs doesn't change your screen. When an agent changes the view or restarts the command, oxtail tells you.
+
+Agents see everything in the logs, including any secrets, so start oxtail with `--no-mcp` to keep them out. Sessions listen on a Unix socket in `~/.local/state/oxtail/sessions`, which only your user can open. Set `OXTAIL_SESSIONS_DIR` to move it.
+
+The tools are:
+
+- `get_context` - Show the lines around one, from all sources. Useful for seeing what led up to an error.
+- `get_guide` - Read oxtail's own guide: keys, commands, how times and levels are found, and more.
+- `list_sessions` - List running oxtail sessions, with what each one reads, whether its command is still running, how many lines it has at each level, and what the user has on screen.
+- `read_logs` - Read or search log lines. Returns the latest matches in time order across all sources, unaffected by the user's filters.
+- `wait_for_logs` - Wait until a matching line arrives, for example "listening on" after a restart. Only counts lines from now on unless you pass after. Returns as soon as there's a match, or when time runs out.
+- `change_view` - Change what the user sees by running an oxtail command, such as a filter. The user is told.
+- `restart_command` - Restart the command that oxtail runs, stopping it first if it's running. This interrupts whatever it's doing, so only use it when the user wants that. Returns a cursor to pass to wait_for_logs as after, so you don't miss early output.
+- `show_line` - Go to a line on the user's screen and highlight it, to point it out. This pauses their view.
+
 <!-- guide:end -->
 
 ## Development
@@ -142,6 +167,8 @@ The guide above is generated from `src/docs.rs`, and a test fails if it's out of
 | `src/log_storage.rs` | Holds every entry and an ordered view of the visible ones |
 | `src/commands.rs`, `settings.rs` | Run `:` commands and hold what they change |
 | `src/ui.rs`, `src/widgets/` | The event loop and what's on screen |
+| `src/session.rs`, `query.rs` | Let other programs ask a running oxtail about its logs |
+| `src/mcp.rs` | The MCP server, which passes requests on to sessions |
 | `src/docs.rs` | All documentation |
 
 To make a release, set the version in `Cargo.toml` and push a matching tag such as `v0.2.0`. Running the Release workflow by hand builds everything without publishing it.
