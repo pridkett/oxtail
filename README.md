@@ -28,6 +28,7 @@ Press `:` to enter command mode, where you can type commands to modify the displ
 - `:level trace/debug/info/warn/error/fatal/all` - Only show lines at this level or above. Lines without a level are hidden.
 - `:sort time/arrival` - Order lines by the time written in them (the default) or by when oxtail read them.
 - `:clear` - Clear the filters, level and the search.
+- `:restart` - Restart the command, stopping it first if it's still running.
 - `:q` or `:quit` - Exit the application.
 
 Command mode features include:
@@ -57,13 +58,15 @@ cargo run -- <CMD>...
 
 ## Keyboard Controls
 
-- `q` - Quit the application
+- `q` or Ctrl+C - Quit the application, stopping the command if there is one
 - `:` - Enter command mode. Type a number to jump to that line.
 - `ESC` - Exit command mode
 - `j`/`k` or Down/Up - Move one line
 - PageDown/PageUp - Move one page
 - `g`/`G` or Home/End - Jump to the start or end
 - `/` - Search with a regex. `n` and `N` go to the next and previous match, `ESC` clears the highlight.
+- `s` - Show the status of each source. Clicking the summary in the top right does the same.
+- `R` - Restart the command after it stops
 - `p` - Pause, or go back to following new lines
 - `r` - Show or hide the log's own colors
 - Mouse wheel - Scroll up/down

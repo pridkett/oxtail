@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 use crate::line_reader::decode_line;
 use crate::log_entry::LogEntry;
+use crate::sources::Message;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -124,7 +125,7 @@ pub fn source_names(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-pub fn start_watching(files: Vec<PathBuf>, tx: Sender<LogEntry>) -> Result<()> {
+pub fn start_watching(files: Vec<PathBuf>, tx: Sender<Message>) -> Result<()> {
     // Open everything up front so a bad path is reported before the UI starts
     let mut tails = Vec::new();
     for (path, source) in files.iter().zip(source_names(&files)) {
@@ -134,7 +135,9 @@ pub fn start_watching(files: Vec<PathBuf>, tx: Sender<LogEntry>) -> Result<()> {
     }
 
     thread::spawn(move || {
-        let mut emit = |source: &str, line: String| tx.send(LogEntry::new(source, line)).is_ok();
+        let mut emit = |source: &str, line: String| {
+            tx.send(Message::Entry(LogEntry::new(source, line))).is_ok()
+        };
         loop {
             for tail in &mut tails {
                 // Read errors may be temporary, so just try again next time

@@ -5,6 +5,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use std::thread;
 use anyhow::Result;
+use unicode_width::UnicodeWidthStr;
 use crossbeam_channel::{unbounded, Receiver as CrossbeamReceiver, RecvTimeoutError};
 use termion::{
     input::TermRead,
@@ -16,10 +17,15 @@ use termion::{
 use ratatui::{
     backend::TermionBackend,
     layout::{Constraint, Direction, Layout},
+    layout::Rect,
+    style::{Color, Style},
+    text::Line,
+    widgets::{Block, Borders, Clear, Paragraph},
     Frame, Terminal,
 };
 use crate::log_entry::LogEntry;
 use crate::log_storage::LogStorage;
+use crate::sources::{Message, Sources};
 use crate::settings::{parse_pattern, LogSettings};
 use crate::commands::{self, CommandResult};
 use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer, PromptKind};
@@ -93,24 +99,31 @@ struct App {
     viewer: LogViewer,
     prompt: CommandPrompt,
     settings: LogSettings,
+    sources: Sources,
+    show_sources: bool,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(sources: Sources) -> Self {
         Self {
             logs: LogStorage::new(),
             viewer: LogViewer::new(),
             prompt: CommandPrompt::new(),
             settings: LogSettings::default(),
+            sources,
+            show_sources: false,
         }
     }
 
-    /// Take in waiting entries. Returns whether there were any.
-    fn ingest(&mut self, rx: &Receiver<LogEntry>) -> bool {
+    /// Take in waiting messages. Returns whether there were any.
+    fn ingest(&mut self, rx: &Receiver<Message>) -> bool {
         let started = Instant::now();
         let mut received = false;
-        while let Ok(entry) = rx.try_recv() {
-            self.logs.add_entry(entry);
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                Message::Entry(entry) => self.logs.add_entry(entry),
+                Message::StdinClosed => self.sources.stdin_open = Some(false),
+            }
             received = true;
             if started.elapsed() > INGEST_BUDGET {
                 break;
@@ -123,6 +136,43 @@ impl App {
         received
     }
 
+    /// Notice when the process stops. Returns whether it just did.
+    fn check_process(&mut self) -> bool {
+        let Some(process) = &mut self.sources.process else {
+            return false;
+        };
+        let Some(exit) = process.check_exit() else {
+            return false;
+        };
+        self.add_note(format!("process stopped: {exit}"));
+        self.sources.process_exit = Some(exit);
+        true
+    }
+
+    fn restart_process(&mut self) {
+        let Some(process) = &mut self.sources.process else {
+            self.prompt.set_status(Some("There's no process to restart".to_string()));
+            return;
+        };
+        match process.restart() {
+            Ok(()) => {
+                self.sources.process_exit = None;
+                self.add_note("process restarted".to_string());
+            }
+            Err(err) => {
+                self.sources.process_exit = Some("failed to restart".to_string());
+                self.prompt.set_status(Some(format!("Error: {err:#}")));
+            }
+        }
+    }
+
+    /// Add a line from oxtail itself to the log
+    fn add_note(&mut self, text: String) {
+        self.logs.add_entry(LogEntry::new("oxtail", text));
+        self.logs.commit();
+        self.viewer.sync(&self.logs);
+    }
+
     fn draw(&mut self, f: &mut Frame) {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -130,7 +180,10 @@ impl App {
             .split(f.size());
 
         self.viewer
-            .render(chunks[0], f.buffer_mut(), &self.logs, &self.settings);
+            .render(chunks[0], f.buffer_mut(), &self.logs, &self.settings, &self.sources.summary());
+        if self.show_sources {
+            self.draw_sources(f, chunks[0]);
+        }
         f.render_widget(self.prompt.clone(), chunks[1]);
         if let Some(column) = self.prompt.cursor_column() {
             let last_column = chunks[1].right().saturating_sub(1);
@@ -138,13 +191,32 @@ impl App {
         }
     }
 
+    /// List every source below the summary in the corner
+    fn draw_sources(&self, f: &mut Frame, area: Rect) {
+        let lines: Vec<Line> = self.sources.details().into_iter().map(Line::from).collect();
+        let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2;
+        let width = width.min(area.width);
+        let popup = Rect {
+            x: area.right() - width,
+            y: area.y + 1,
+            width,
+            height: lines.len() as u16 + 2,
+        }
+        .intersection(area);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Magenta));
+        f.render_widget(Clear, popup);
+        f.render_widget(Paragraph::new(lines).block(block), popup);
+    }
+
     /// Handle an input event. Breaks when it's time to quit.
-    fn handle_event(&mut self, event: Event, terminal_height: u16) -> ControlFlow<()> {
+    fn handle_event(&mut self, event: Event, size: Rect) -> ControlFlow<()> {
         match event {
             Event::Key(key) if self.prompt.is_active() => self.handle_prompt_key(key),
             Event::Key(key) => self.handle_key(key),
             Event::Mouse(mouse) => {
-                self.handle_mouse(mouse, terminal_height);
+                self.handle_mouse(mouse, size);
                 ControlFlow::Continue(())
             }
             _ => ControlFlow::Continue(()),
@@ -164,6 +236,11 @@ impl App {
                     }
                     CommandResult::Error(err) => {
                         self.prompt.set_status(Some(format!("Error: {}", err)));
+                    }
+                    CommandResult::Restart => {
+                        self.prompt.add_to_history(cmd);
+                        self.prompt.deactivate();
+                        self.restart_process();
                     }
                     CommandResult::Quit => return ControlFlow::Break(()),
                 }
@@ -193,11 +270,15 @@ impl App {
         self.prompt.set_status(None);
         let logs = &self.logs;
         match key {
-            Key::Char('q') => return ControlFlow::Break(()),
+            Key::Char('q') | Key::Ctrl('c') => return ControlFlow::Break(()),
             Key::Char(':') => self.prompt.activate(PromptKind::Command),
             Key::Char('/') => self.prompt.activate(PromptKind::Search),
             Key::Char('n') => self.find_next(true),
             Key::Char('N') => self.find_next(false),
+            Key::Char('s') => self.show_sources = !self.show_sources,
+            // Only once it has stopped, so a stray key press can't interrupt it
+            Key::Char('R') if self.sources.process_exit.is_some() => self.restart_process(),
+            Key::Esc if self.show_sources => self.show_sources = false,
             Key::Esc => self.settings.search = None,
             Key::Char('r') => self.settings.show_raw = !self.settings.show_raw,
             Key::Char('p') => self.viewer.toggle_paused(logs),
@@ -247,7 +328,7 @@ impl App {
         }
     }
 
-    fn handle_mouse(&mut self, mouse: MouseEvent, terminal_height: u16) {
+    fn handle_mouse(&mut self, mouse: MouseEvent, size: Rect) {
         match mouse {
             MouseEvent::Press(MouseButton::WheelUp, _, _) => {
                 self.viewer.scroll_up(3, &self.logs);
@@ -255,9 +336,15 @@ impl App {
             MouseEvent::Press(MouseButton::WheelDown, _, _) => {
                 self.viewer.scroll_down(3, &self.logs);
             }
+            // Clicking the summary in the corner lists the sources
+            MouseEvent::Press(MouseButton::Left, x, 1)
+                if x as usize + self.sources.summary().width() + 1 >= size.width as usize =>
+            {
+                self.show_sources = !self.show_sources;
+            }
             // Clicking the command prompt activates it
             MouseEvent::Press(MouseButton::Left, _, y)
-                if y == terminal_height && !self.prompt.is_active() =>
+                if y == size.height && !self.prompt.is_active() =>
             {
                 self.prompt.activate(PromptKind::Command);
             }
@@ -266,7 +353,7 @@ impl App {
     }
 }
 
-pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
+pub fn run_ui(rx: Receiver<Message>, sources: Sources) -> Result<()> {
     // Set up terminal I/O - direct approach without stacking wrappers
     let mut stdout = io::stdout().into_raw_mode()?;
 
@@ -275,12 +362,13 @@ pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
 
     let mut terminal = Terminal::new(TermionBackend::new(stdout))?;
     let events = spawn_input_handler();
-    let mut app = App::new();
+    let mut app = App::new(sources);
     let mut drawn_size = None;
     let mut changed = true;
 
     loop {
         let received = app.ingest(&rx);
+        changed |= app.check_process();
 
         // Only draw when something could look different
         let size = terminal.size()?;
@@ -295,7 +383,7 @@ pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
         match events.recv_timeout(wait) {
             Ok(event) => {
                 for event in iter::once(event).chain(events.try_iter()) {
-                    if app.handle_event(event, size.height).is_break() {
+                    if app.handle_event(event, size).is_break() {
                         return Ok(());
                     }
                 }
@@ -315,16 +403,16 @@ mod tests {
     fn app(lines: &[&str]) -> App {
         let (tx, rx) = std::sync::mpsc::channel();
         for line in lines {
-            tx.send(LogEntry::new("a.log", *line)).unwrap();
+            tx.send(Message::Entry(LogEntry::new("a.log", *line))).unwrap();
         }
-        let mut app = App::new();
+        let mut app = App::new(Sources::default());
         app.ingest(&rx);
         app
     }
 
     fn press(app: &mut App, keys: &str) {
         for key in keys.chars() {
-            let _ = app.handle_event(Event::Key(Key::Char(key)), 24);
+            let _ = app.handle_event(Event::Key(Key::Char(key)), Rect::new(0, 0, 80, 24));
         }
     }
 

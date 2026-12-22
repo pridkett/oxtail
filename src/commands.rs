@@ -5,6 +5,7 @@ pub enum CommandResult {
     Success(()),  // Changed to unit type as we don't use the string value
     Error(String),
     Quit,
+    Restart,
 }
 
 pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
@@ -19,6 +20,8 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
         "q" | "quit" => {
             CommandResult::Quit
         },
+        
+        "restart" => CommandResult::Restart,
         
         // With no pattern, these clear the filter
         "filter" | "filter-out" => {

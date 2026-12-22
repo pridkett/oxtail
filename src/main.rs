@@ -3,6 +3,8 @@ use clap::CommandFactory;
 use std::sync::mpsc;
 use anyhow::{Result, Context};
 use std::path::PathBuf;
+use process_handler::Process;
+use sources::Sources;
 mod process_handler;
 mod ui;
 mod settings;
@@ -13,6 +15,7 @@ mod log_storage;
 mod widgets;
 mod file_watcher;
 mod line_reader;
+mod sources;
 mod stdin_reader;
 
 #[derive(Parser, Debug)]
@@ -28,10 +31,13 @@ Key Bindings:
   - Up Arrow: Scroll up one line
   - Down Arrow: Scroll down one line
   - / (slash): Search, then n/N for next/previous match
+  - s: Show the status of each source
+  - R: Restart the command after it stops
   - PageUp: Scroll up one page
   - PageDown: Scroll down one page
     
 Commands:
+  - :restart
   - :level trace/debug/info/warn/error/fatal/all
   - :sort time/arrival
   - :filter <regex>, :filter-out <regex>, :clear
@@ -108,29 +114,29 @@ fn main() -> Result<()> {
         return Ok(());
     } else {
         // INTERACTIVE MODE: Full terminal UI with all sources
-        let (tx, rx) = mpsc::channel::<log_entry::LogEntry>();
+        let (tx, rx) = mpsc::channel();
+        let mut sources = Sources::default();
 
         // Start file watchers if files are specified
         if !args.files.is_empty() {
-            file_watcher::start_watching(args.files.clone(), tx.clone())
+            sources.files = file_watcher::source_names(&args.files);
+            file_watcher::start_watching(args.files, tx.clone())
                 .context("Failed to start file watcher")?;
+        }
+
+        // Read stdin if something is piped into it
+        if has_stdin_pipe {
+            stdin_reader::start_reading_stdin(tx.clone());
+            sources.stdin_open = Some(true);
         }
 
         // Spawn the specified process if a command was given
         if !args.cmd.is_empty() {
-            let cmd = &args.cmd[0];
-            let cmd_args: Vec<&str> = args.cmd.iter().skip(1).map(|s| s.as_str()).collect();
-            process_handler::start_process(cmd, &cmd_args, tx.clone())
-                .context("Failed to start process")?;
-        }
-
-        // In interactive mode, we can safely enable stdin reading if stdin is not a terminal
-        if !atty::is(atty::Stream::Stdin) {
-            stdin_reader::start_reading_stdin(tx.clone());
+            sources.process = Some(Process::start(args.cmd, tx)?);
         }
 
         // Run the neon-styled UI to display output
-        ui::run_ui(rx)
+        ui::run_ui(rx, sources)
             .context("UI error")?;
     }
 
