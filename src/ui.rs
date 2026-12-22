@@ -20,9 +20,9 @@ use ratatui::{
 };
 use crate::log_entry::LogEntry;
 use crate::log_storage::LogStorage;
-use crate::settings::LogSettings;
+use crate::settings::{parse_pattern, LogSettings};
 use crate::commands::{self, CommandResult};
-use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer};
+use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer, PromptKind};
 
 // Report clicks and the wheel (1000) using coordinates that work on wide terminals (1006)
 const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
@@ -168,6 +168,17 @@ impl App {
                     CommandResult::Quit => return ControlFlow::Break(()),
                 }
             }
+            CommandInputResult::Search(pattern) => match parse_pattern(&pattern) {
+                Ok(regex) => {
+                    if !pattern.is_empty() {
+                        self.settings.search = Some(regex);
+                        self.prompt.add_to_history(pattern);
+                    }
+                    self.prompt.deactivate();
+                    self.find_nearest();
+                }
+                Err(err) => self.prompt.set_status(Some(format!("Error: {err}"))),
+            },
             CommandInputResult::Cancelled => self.prompt.deactivate(),
             CommandInputResult::Pending => {}
             CommandInputResult::LineJump(line) => {
@@ -179,10 +190,15 @@ impl App {
     }
 
     fn handle_key(&mut self, key: Key) -> ControlFlow<()> {
+        self.prompt.set_status(None);
         let logs = &self.logs;
         match key {
             Key::Char('q') => return ControlFlow::Break(()),
-            Key::Char(':') => self.prompt.activate(),
+            Key::Char(':') => self.prompt.activate(PromptKind::Command),
+            Key::Char('/') => self.prompt.activate(PromptKind::Search),
+            Key::Char('n') => self.find_next(true),
+            Key::Char('N') => self.find_next(false),
+            Key::Esc => self.settings.search = None,
             Key::Char('r') => self.settings.show_raw = !self.settings.show_raw,
             Key::Char('p') => self.viewer.toggle_paused(logs),
             // Vim-style navigation
@@ -197,6 +213,40 @@ impl App {
         ControlFlow::Continue(())
     }
 
+    /// Go to the next match, or the closest one behind if there's nothing ahead.
+    /// While following, that means the most recent match.
+    fn find_nearest(&mut self) {
+        let Some(regex) = &self.settings.search else {
+            return;
+        };
+        let from = self.viewer.selected();
+        let found = self
+            .logs
+            .find_forward(regex, from)
+            .or_else(|| self.logs.find_backward(regex, from));
+        self.go_to_match(found, "No matches");
+    }
+
+    fn find_next(&mut self, forward: bool) {
+        let Some(regex) = &self.settings.search else {
+            return;
+        };
+        let from = self.viewer.selected();
+        let found = if forward {
+            self.logs.find_forward(regex, from + 1)
+        } else {
+            self.logs.find_backward(regex, from)
+        };
+        self.go_to_match(found, "No more matches");
+    }
+
+    fn go_to_match(&mut self, found: Option<usize>, otherwise: &str) {
+        match found {
+            Some(position) => self.viewer.jump_to(position, &self.logs),
+            None => self.prompt.set_status(Some(otherwise.to_string())),
+        }
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent, terminal_height: u16) {
         match mouse {
             MouseEvent::Press(MouseButton::WheelUp, _, _) => {
@@ -209,7 +259,7 @@ impl App {
             MouseEvent::Press(MouseButton::Left, _, y)
                 if y == terminal_height && !self.prompt.is_active() =>
             {
-                self.prompt.activate();
+                self.prompt.activate(PromptKind::Command);
             }
             _ => {}
         }
@@ -255,5 +305,45 @@ pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
             // The terminal is gone
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(lines: &[&str]) -> App {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for line in lines {
+            tx.send(LogEntry::new("a.log", *line)).unwrap();
+        }
+        let mut app = App::new();
+        app.ingest(&rx);
+        app
+    }
+
+    fn press(app: &mut App, keys: &str) {
+        for key in keys.chars() {
+            let _ = app.handle_event(Event::Key(Key::Char(key)), 24);
+        }
+    }
+
+    #[test]
+    fn searches_from_the_current_line() {
+        let mut app = app(&["error 1", "ok", "error 2", "ok", "ok"]);
+        press(&mut app, "/error\n");
+        assert_eq!(app.viewer.selected(), 2); // Nothing ahead, so the most recent
+        press(&mut app, "N");
+        assert_eq!(app.viewer.selected(), 0);
+        press(&mut app, "nn");
+        assert_eq!(app.viewer.selected(), 2);
+    }
+
+    #[test]
+    fn filtering_keeps_the_current_line() {
+        let mut app = app(&["a1", "b1", "a2", "b2", "a3"]);
+        press(&mut app, ":3\n:filter a\n");
+        assert_eq!(app.logs.len(), 3);
+        assert_eq!(app.logs.get(app.viewer.selected()).unwrap().plain(), "a2");
     }
 }

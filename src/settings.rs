@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use regex::{Regex, RegexBuilder};
+
 /// Which sources are shown. Names ignore case.
 #[derive(Clone)]
 pub struct SourceVisibility {
@@ -36,9 +38,26 @@ impl Default for SourceVisibility {
     }
 }
 
+/// Compile a user's pattern. Case only matters if it contains a capital.
+pub fn parse_pattern(pattern: &str) -> Result<Regex, String> {
+    RegexBuilder::new(pattern)
+        .case_insensitive(!pattern.chars().any(char::is_uppercase))
+        .build()
+        .map_err(|err| match err {
+            regex::Error::Syntax(_) => "Invalid regex".to_string(),
+            err => err.to_string(),
+        })
+}
+
 // Global settings
 pub struct LogSettings {
     pub sources: SourceVisibility,
+    /// Only show entries that match this
+    pub filter_in: Option<Regex>,
+    /// Hide entries that match this
+    pub filter_out: Option<Regex>,
+    /// Current search, highlighted wherever it matches
+    pub search: Option<Regex>,
 
     // Global metadata settings
     pub show_time: bool,
@@ -52,6 +71,9 @@ impl Default for LogSettings {
     fn default() -> Self {
         Self {
             sources: SourceVisibility::default(),
+            filter_in: None,
+            filter_out: None,
+            search: None,
             show_time: true,
             show_source_labels: true,
             show_line_numbers: false,
@@ -64,6 +86,13 @@ impl Default for LogSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_use_smart_case() {
+        assert!(parse_pattern("error").unwrap().is_match("ERROR"));
+        assert!(!parse_pattern("Error").unwrap().is_match("ERROR"));
+        assert_eq!(parse_pattern("(").unwrap_err(), "Invalid regex");
+    }
 
     #[test]
     fn source_names_ignore_case() {

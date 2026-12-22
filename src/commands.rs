@@ -1,4 +1,4 @@
-use crate::settings::LogSettings;
+use crate::settings::{parse_pattern, LogSettings};
 
 pub enum CommandResult {
     Success(()),  // Changed to unit type as we don't use the string value
@@ -17,6 +17,32 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
         // Quit command
         "q" | "quit" => {
             CommandResult::Quit
+        },
+        
+        // With no pattern, these clear the filter
+        "filter" | "filter-out" => {
+            // Take the pattern as typed, since spaces matter in a regex
+            let pattern = cmd.trim_start()[parts[0].len()..].trim_start();
+            let regex = match pattern {
+                "" => None,
+                _ => match parse_pattern(pattern) {
+                    Ok(regex) => Some(regex),
+                    Err(err) => return CommandResult::Error(err),
+                },
+            };
+            if parts[0] == "filter" {
+                settings.filter_in = regex;
+            } else {
+                settings.filter_out = regex;
+            }
+            CommandResult::Success(())
+        },
+        
+        "clear" => {
+            settings.filter_in = None;
+            settings.filter_out = None;
+            settings.search = None;
+            CommandResult::Success(())
         },
         
         // Source visibility commands - accept both full and shortened forms
@@ -83,5 +109,36 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
         },
         
         _ => CommandResult::Error(format!("Unknown command: {}", parts[0]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(settings: &mut LogSettings, cmd: &str) -> bool {
+        matches!(execute_command(cmd, settings), CommandResult::Success(()))
+    }
+
+    #[test]
+    fn sets_and_clears_filters() {
+        let mut settings = LogSettings::default();
+        assert!(run(&mut settings, "filter took  \\d+ ms"));
+        assert!(settings.filter_in.as_ref().unwrap().is_match("took  12 ms"));
+        assert!(!run(&mut settings, "filter ("));
+        assert!(settings.filter_in.is_some());
+        assert!(run(&mut settings, "filter"));
+        assert!(settings.filter_in.is_none());
+
+        assert!(run(&mut settings, "filter-out debug"));
+        assert!(run(&mut settings, "clear"));
+        assert!(settings.filter_out.is_none());
+    }
+
+    #[test]
+    fn hides_files_with_spaces_in_their_name() {
+        let mut settings = LogSettings::default();
+        assert!(run(&mut settings, "hide My App.log"));
+        assert!(!settings.sources.is_visible("My App.log"));
     }
 }

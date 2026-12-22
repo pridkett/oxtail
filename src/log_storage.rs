@@ -114,8 +114,22 @@ impl LogStorage {
             .min(self.len().saturating_sub(1))
     }
 
+    /// Closest match at or after a position
+    pub fn find_forward(&self, regex: &Regex, from: usize) -> Option<usize> {
+        (from..self.len()).find(|&i| self.get(i).is_some_and(|e| regex.is_match(e.plain())))
+    }
+
+    /// Closest match before a position
+    pub fn find_backward(&self, regex: &Regex, before: usize) -> Option<usize> {
+        (0..before.min(self.len()))
+            .rev()
+            .find(|&i| self.get(i).is_some_and(|e| regex.is_match(e.plain())))
+    }
+
     pub fn update_filter_from_settings(&mut self, settings: &LogSettings) {
         self.filter.sources = settings.sources.clone();
+        self.filter.filter_in = settings.filter_in.clone();
+        self.filter.filter_out = settings.filter_out.clone();
         self.rebuild();
     }
 
@@ -183,6 +197,25 @@ mod tests {
         }
         storage.commit();
         assert_eq!(contents(&storage), ["a1", "b2", "a3", "b3", "b4", "a5", "b6"]);
+    }
+
+    #[test]
+    fn filters_and_finds_by_regex() {
+        let mut storage = LogStorage::new();
+        for (time, text) in ["GET /a", "GET /health", "POST /b", "GET /c"].iter().enumerate() {
+            storage.add_entry(at(time as i64, "a", text));
+        }
+        storage.commit();
+        let get = Regex::new("GET").unwrap();
+        assert_eq!(storage.find_forward(&get, 2), Some(3));
+        assert_eq!(storage.find_backward(&get, 1), Some(0));
+        assert_eq!(storage.find_backward(&get, 0), None);
+
+        let mut settings = LogSettings::default();
+        settings.filter_in = Some(get);
+        settings.filter_out = Some(Regex::new("health").unwrap());
+        storage.update_filter_from_settings(&settings);
+        assert_eq!(contents(&storage), ["GET /a", "GET /c"]);
     }
 
     #[test]

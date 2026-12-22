@@ -7,6 +7,8 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Widget},
 };
 
+use regex::Regex;
+
 use crate::log_entry::LogEntry;
 use crate::log_storage::{EntryKey, LogStorage};
 use crate::settings::LogSettings;
@@ -139,7 +141,7 @@ impl LogViewer {
         let paused = if self.following { "" } else { " [PAUSED]" };
         let line = (self.selected + 1).min(logs.len());
         let block = Block::default().borders(Borders::ALL).title(Span::styled(
-            format!("Oxtail - {line}/{}{paused}", logs.len()),
+            format!("Oxtail - {line}/{}{paused}{}", logs.len(), filter_summary(settings)),
             Style::default()
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
@@ -179,12 +181,62 @@ fn entry_line(entry: &LogEntry, settings: &LogSettings) -> Line<'static> {
         _ => Color::White,
     });
     let mut spans = vec![Span::styled(entry.prefix(settings), base)];
-    if settings.show_raw {
-        spans.extend(ansi_spans(&entry.content, base));
+    let content = if settings.show_raw {
+        ansi_spans(&entry.content, base)
     } else {
-        spans.push(Span::styled(entry.plain().to_string(), base));
+        vec![Span::styled(entry.plain().to_string(), base)]
+    };
+    match &settings.search {
+        Some(regex) => spans.extend(highlight_matches(content, regex)),
+        None => spans.extend(content),
     }
     Line::from(spans)
+}
+
+fn filter_summary(settings: &LogSettings) -> String {
+    let mut summary = String::new();
+    if let Some(regex) = &settings.filter_in {
+        summary.push_str(&format!(" [only: {regex}]"));
+    }
+    if let Some(regex) = &settings.filter_out {
+        summary.push_str(&format!(" [without: {regex}]"));
+    }
+    summary
+}
+
+/// Restyle the parts that match, splitting spans where a match starts or ends
+fn highlight_matches(spans: Vec<Span<'static>>, regex: &Regex) -> Vec<Span<'static>> {
+    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    let matches: Vec<_> = regex.find_iter(&text).map(|found| found.range()).collect();
+    if matches.is_empty() {
+        return spans;
+    }
+
+    let mut result = Vec::new();
+    let mut start = 0;
+    for span in spans {
+        let end = start + span.content.len();
+        let mut edges = vec![start, end];
+        edges.extend(
+            matches
+                .iter()
+                .flat_map(|found| [found.start, found.end])
+                .filter(|edge| (start..end).contains(edge)),
+        );
+        edges.sort_unstable();
+        edges.dedup();
+        for edge in edges.windows(2) {
+            let matched = matches.iter().any(|found| found.contains(&edge[0]));
+            let style = if matched {
+                span.style.fg(Color::Black).bg(Color::Yellow)
+            } else {
+                span.style
+            };
+            result.push(Span::styled(text[edge[0]..edge[1]].to_string(), style));
+        }
+        start = end;
+    }
+    result
 }
 
 /// Turn ANSI colour codes into styles, dropping every other escape sequence
@@ -349,6 +401,19 @@ mod tests {
         assert_eq!(render(&mut viewer, &logs).0[0], "line 13");
         viewer.scroll_down(3, &logs);
         assert!(viewer.following);
+    }
+
+    #[test]
+    fn highlights_matches_across_spans() {
+        let base = Style::default();
+        let red = base.fg(Color::Red);
+        let spans = vec![Span::styled("an er", base), Span::styled("ror here", red)];
+        let result = highlight_matches(spans, &Regex::new("error").unwrap());
+        let found: Vec<_> = result
+            .iter()
+            .map(|s| (s.content.as_ref(), s.style.bg.is_some()))
+            .collect();
+        assert_eq!(found, [("an ", false), ("er", true), ("ror", true), (" here", false)]);
     }
 
     #[test]
