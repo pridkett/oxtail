@@ -45,7 +45,7 @@ Command mode features include:
 
 ## Times and levels
 
-Oxtail reads the time in each line and uses it to merge all your sources into one timeline. It understands ISO 8601 and similar formats, syslog, web server access logs, and common JSON fields. Times without a zone are taken to be local. Lines without a time stay with the line before them, so stack traces aren't split up.
+Oxtail reads the time in each line and uses it to merge all your sources into one timeline. It understands ISO 8601 and similar formats, syslog, web server access logs, and common JSON fields. Times without a zone are taken to be local, or UTC if you pass `--utc`, which helps with containers. Lines without a time stay with the line before them, so stack traces aren't split up.
 
 Levels are read from words like `ERROR`, `[error]` and `level=error`, and from JSON.
 

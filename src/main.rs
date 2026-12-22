@@ -59,6 +59,10 @@ struct Args {
     #[arg(value_parser = clap::value_parser!(PathBuf))]
     files: Vec<PathBuf>,
 
+    /// Treat times that don't name a zone as UTC instead of local time
+    #[arg(long)]
+    utc: bool,
+
     /// The command to run followed by its arguments (after --)
     #[arg(last = true)]
     cmd: Vec<String>,
@@ -70,6 +74,9 @@ use chrono::Local;
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.utc {
+        log_meta::assume_utc();
+    }
 
     // Only show help if we have no inputs at all (no files, no command, and no stdin)
     if args.files.is_empty() && args.cmd.is_empty() && io::stdin().is_terminal() {
