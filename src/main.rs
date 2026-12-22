@@ -30,8 +30,8 @@ Key Bindings:
   - PageDown: Scroll down one page
     
 Commands:
-  - :show_source stdout/stderr/file/<filename>/stdin
-  - :hide_source stdout/stderr/file/<filename>/stdin
+  - :show_source stdout/stderr/stdin/<filename>/all
+  - :hide_source stdout/stderr/stdin/<filename>/all
   - :show_meta time/source/lines
   - :hide_meta time/source/lines
     

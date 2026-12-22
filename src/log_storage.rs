@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use regex::Regex;
 use crate::log_entry::LogEntry;
-use crate::settings::LogSettings;
+use crate::settings::{LogSettings, SourceVisibility};
 
 /// Manages log entries from a single source
 pub struct LogSource {
@@ -60,20 +60,15 @@ impl LogSource {
 
 /// Encapsulates filtering logic for log entries
 pub struct Filter {
-    pub source_visibility: HashMap<String, bool>,
+    pub sources: SourceVisibility,
     pub filter_in: Option<Regex>,
     pub filter_out: Option<Regex>,
 }
 
 impl Filter {
     pub fn new() -> Self {
-        let mut source_visibility = HashMap::new();
-        // Default visibility for stdout and stderr
-        source_visibility.insert("stdout".to_string(), true);
-        source_visibility.insert("stderr".to_string(), true);
-        
         Self {
-            source_visibility,
+            sources: SourceVisibility::default(),
             filter_in: None,
             filter_out: None,
         }
@@ -82,7 +77,7 @@ impl Filter {
     /// Check if an entry passes all filter criteria
     pub fn check(&self, entry: &LogEntry) -> bool {
         // Check source visibility
-        if !self.source_visibility.get(&entry.source).copied().unwrap_or(true) {
+        if !self.sources.is_visible(&entry.source) {
             return false;
         }
         
@@ -101,14 +96,6 @@ impl Filter {
         }
         
         true
-    }
-    
-    /// Update filter from LogSettings
-    pub fn update_from_settings(&mut self, settings: &LogSettings) {
-        // Update source visibility from settings
-        for (source, source_config) in &settings.sources {
-            self.source_visibility.insert(source.clone(), source_config.visible);
-        }
     }
 }
 
@@ -166,7 +153,7 @@ impl LogStorage {
     }
     
     pub fn update_filter_from_settings(&mut self, settings: &LogSettings) {
-        self.filter.update_from_settings(settings);
+        self.filter.sources = settings.sources.clone();
     }
     
     pub fn total_entries(&self) -> usize {
@@ -191,5 +178,22 @@ impl LogStorage {
         for source in self.sources.values_mut() {
             source.clear_new_entries_flag();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hides_sources_with_capitals_in_their_name() {
+        let mut storage = LogStorage::new();
+        storage.add_entry(LogEntry::new("App.log", "one"));
+        storage.add_entry(LogEntry::new("b.log", "two"));
+        let mut settings = LogSettings::default();
+        settings.sources.set("App.log", false);
+        storage.update_filter_from_settings(&settings);
+        let visible: Vec<_> = storage.get_filtered_entries().iter().map(|e| e.source.as_str()).collect();
+        assert_eq!(visible, ["b.log"]);
     }
 }
