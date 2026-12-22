@@ -114,7 +114,7 @@ impl LogStorage {
     fn key(&self, id: usize) -> (DateTime<Local>, usize) {
         let entry = &self.entries[id];
         match self.sort_by {
-            SortBy::Time => (entry.timestamp, id),
+            SortBy::Time => self.time_key(id),
             SortBy::Arrival => (entry.arrived, id),
         }
     }
@@ -131,6 +131,25 @@ impl LogStorage {
         }
         self.view = view;
         self.committed = self.view.len();
+    }
+
+    /// Number of entries, including hidden ones
+    pub fn total(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn entry(&self, id: usize) -> Option<&LogEntry> {
+        self.entries.get(id)
+    }
+
+    /// An entry's place in time, whatever the view is sorted by
+    pub fn time_key(&self, id: usize) -> (DateTime<Local>, usize) {
+        (self.entries[id].timestamp, id)
+    }
+
+    /// Whether an entry passes the filter
+    pub fn is_visible(&self, id: usize) -> bool {
+        id < self.total() && self.id_at(self.position_of(id)) == Some(id)
     }
 
     /// Number of entries that pass the filter

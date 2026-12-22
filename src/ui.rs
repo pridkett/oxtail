@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::iter;
 use std::ops::ControlFlow;
@@ -7,6 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::thread;
 use anyhow::Result;
+use regex::Regex;
+use serde::Serialize;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use unicode_width::UnicodeWidthStr;
 use crossbeam_channel::{unbounded, Receiver as CrossbeamReceiver, RecvTimeoutError};
@@ -29,6 +32,8 @@ use ratatui::{
 use crate::docs;
 use crate::log_entry::LogEntry;
 use crate::log_storage::LogStorage;
+use crate::query;
+use crate::session::{Reply, Request, Restarted, Status, View};
 use crate::sources::{Message, Sources};
 use crate::settings::{parse_pattern, LogSettings};
 use crate::commands::{self, CommandResult};
@@ -103,6 +108,10 @@ const SIDEWAYS_STEP: usize = 20;
 
 const UNKNOWN_KEY: &str = "That key does nothing. Press ? for help";
 
+fn to_reply(value: impl Serialize) -> Reply {
+    serde_json::to_value(value).map_err(|err| err.to_string())
+}
+
 struct App {
     logs: LogStorage,
     viewer: LogViewer,
@@ -134,6 +143,12 @@ impl App {
             match message {
                 Message::Entry(entry) => self.logs.add_entry(entry),
                 Message::StdinClosed => self.sources.stdin_open = Some(false),
+                Message::Request(request, reply) => {
+                    // Include everything received before the request
+                    self.logs.commit();
+                    self.viewer.sync(&self.logs);
+                    let _ = reply.send(self.answer(request));
+                }
             }
             received = true;
             if started.elapsed() > INGEST_BUDGET {
@@ -160,21 +175,109 @@ impl App {
         true
     }
 
-    fn restart_process(&mut self) {
+    fn restart_process(&mut self) -> Result<(), String> {
         let Some(process) = &mut self.sources.process else {
-            self.prompt.set_status(Some("There's no command to restart".to_string()));
-            return;
+            return Err("There's no command to restart".to_string());
         };
         match process.restart() {
             Ok(()) => {
                 self.sources.process_exit = None;
                 self.add_note("process restarted".to_string());
+                Ok(())
             }
             Err(err) => {
                 self.sources.process_exit = Some("failed to restart".to_string());
-                self.prompt.set_status(Some(format!("Error: {err:#}")));
+                Err(format!("{err:#}"))
             }
         }
+    }
+
+    fn restart_and_report(&mut self) {
+        if let Err(err) = self.restart_process() {
+            self.prompt.set_status(Some(err));
+        }
+    }
+
+    /// Tell the user what an agent did, unless they're busy typing
+    fn report_agent(&mut self, action: String) {
+        if !self.prompt.is_active() {
+            self.prompt.set_status(Some(format!("An agent {action}")));
+        }
+    }
+
+    /// Answer a request from another program
+    fn answer(&mut self, request: Request) -> Reply {
+        match request {
+            Request::Status => to_reply(self.status()),
+            Request::Read(query) => query::read(&self.logs, &query).and_then(to_reply),
+            Request::Context { id, lines } => query::context(&self.logs, id, lines).and_then(to_reply),
+            Request::Run { command } => {
+                let command = command.trim().trim_start_matches(':');
+                match commands::execute_command(command, &mut self.settings) {
+                    CommandResult::Success(()) => {
+                        self.apply_settings();
+                        self.report_agent(format!("ran :{command}"));
+                        to_reply(format!("Done. {} lines are visible.", self.logs.len()))
+                    }
+                    CommandResult::Error(err) => Err(err),
+                    CommandResult::Restart => Err("Use restart_command for that".to_string()),
+                    CommandResult::Help(_) => Err("Use get_guide for that".to_string()),
+                    CommandResult::Quit => Err("Only the user can quit oxtail".to_string()),
+                }
+            }
+            Request::Show { id } => {
+                if self.logs.entry(id).is_none() {
+                    return Err(format!("No line has id {id}"));
+                }
+                if !self.logs.is_visible(id) {
+                    return Err("The user's filters hide that line. change_view can clear them.".into());
+                }
+                let position = self.logs.position_of(id);
+                self.viewer.jump_to(position, Content { logs: &self.logs, settings: &self.settings });
+                self.report_agent("is pointing out this line".to_string());
+                to_reply("The user can see it now")
+            }
+            Request::Restart => {
+                // Taken first, since output can arrive before the agent asks for it
+                let cursor = self.logs.total().checked_sub(1);
+                self.restart_process()?;
+                self.report_agent("restarted the command".to_string());
+                to_reply(Restarted { cursor })
+            }
+        }
+    }
+
+    fn status(&self) -> Status {
+        let mut levels = BTreeMap::new();
+        for level in (0..self.logs.total()).filter_map(|id| self.logs.entry(id)?.level) {
+            *levels.entry(level).or_insert(0) += 1;
+        }
+        let pattern = |regex: &Option<Regex>| regex.as_ref().map(Regex::to_string);
+        Status {
+            session: std::process::id().to_string(),
+            name: self.sources.name.clone(),
+            directory: std::env::current_dir().unwrap_or_default().display().to_string(),
+            sources: self.sources.details(),
+            lines: self.logs.total(),
+            levels: levels
+                .into_iter()
+                .map(|(level, count)| (format!("{level:?}").to_lowercase(), count))
+                .collect(),
+            view: View {
+                visible_lines: self.logs.len(),
+                filter: pattern(&self.settings.filter_in),
+                filter_out: pattern(&self.settings.filter_out),
+                min_level: self.settings.min_level,
+                current_line: self.logs.id_at(self.viewer.selected()),
+                following: self.viewer.is_following(),
+            },
+        }
+    }
+
+    /// Update the view after the settings changed
+    fn apply_settings(&mut self) {
+        self.logs.update_filter_from_settings(&self.settings);
+        self.viewer.sync(&self.logs);
     }
 
     /// Add a line from oxtail itself to the log
@@ -208,7 +311,13 @@ impl App {
 
     /// List every source below the summary in the corner
     fn draw_sources(&self, f: &mut Frame, area: Rect) {
-        let lines: Vec<Line> = self.sources.details().into_iter().map(Line::from).collect();
+        let lines: Vec<Line> = self
+            .sources
+            .details()
+            .into_iter()
+            .chain([self.sources.session_note()])
+            .map(Line::from)
+            .collect();
         let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2;
         let width = width.min(area.width);
         let popup = Rect {
@@ -245,8 +354,7 @@ impl App {
             CommandInputResult::Command(cmd) => {
                 match commands::execute_command(&cmd, &mut self.settings) {
                     CommandResult::Success(_) => {
-                        self.logs.update_filter_from_settings(&self.settings);
-                        self.viewer.sync(&self.logs);
+                        self.apply_settings();
                         self.prompt.add_to_history(cmd);
                         self.prompt.deactivate();
                     }
@@ -270,7 +378,7 @@ impl App {
                     CommandResult::Restart => {
                         self.prompt.add_to_history(cmd);
                         self.prompt.deactivate();
-                        self.restart_process();
+                        self.restart_and_report();
                     }
                     CommandResult::Quit => return ControlFlow::Break(()),
                 }
@@ -331,7 +439,7 @@ impl App {
             Key::Char('?') => self.show_help(),
             Key::Char('s') => self.show_sources = !self.show_sources,
             // Only once it has stopped, so a stray key press can't interrupt it
-            Key::Char('R') if self.sources.process_exit.is_some() => self.restart_process(),
+            Key::Char('R') if self.sources.process_exit.is_some() => self.restart_and_report(),
             Key::Char('R') => {
                 let status = match self.sources.process {
                     Some(_) => "The command is still running. Use :restart to restart it anyway",
@@ -566,10 +674,33 @@ mod tests {
         press(&mut app, "?");
         assert!(screen(&mut app).contains("Getting started"));
         press(&mut app, "G");
-        assert!(screen(&mut app).contains("Active filters are shown"));
+        assert!(screen(&mut app).contains("This pauses their view."));
         press(&mut app, "q:help filter\n");
         assert!(screen(&mut app).contains(":filter timeout|refused"));
         press(&mut app, "q");
         assert!(!screen(&mut app).contains("Help"));
+    }
+
+    #[test]
+    fn agents_can_change_the_view_but_not_quit() {
+        let mut app = app(&["a1", "b1", "a2"]);
+        let run = |app: &mut App, command: &str| {
+            app.answer(Request::Run { command: command.to_string() })
+        };
+        assert!(run(&mut app, ":filter a").is_ok());
+        assert_eq!(app.logs.len(), 2);
+        assert_eq!(app.prompt.status(), Some("An agent ran :filter a"));
+        assert!(app.answer(Request::Show { id: 1 }).is_err());
+        assert!(app.answer(Request::Show { id: 0 }).is_ok());
+        assert_eq!(app.viewer.selected(), 0);
+        for command in ["quit", "restart", "nonsense"] {
+            assert!(run(&mut app, command).is_err(), "{command}");
+        }
+        assert!(app.answer(Request::Restart).is_err());
+
+        let status = app.status();
+        assert_eq!((status.lines, status.view.visible_lines), (3, 2));
+        assert_eq!(status.view.filter.as_deref(), Some("a"));
+        assert!(!status.view.following);
     }
 }

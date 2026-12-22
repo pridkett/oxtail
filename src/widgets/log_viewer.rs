@@ -94,6 +94,10 @@ impl LogViewer {
         }
     }
 
+    pub fn is_following(&self) -> bool {
+        self.following
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }

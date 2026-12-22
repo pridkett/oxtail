@@ -134,7 +134,7 @@ mod tests {
     fn next_line(rx: &Receiver<Message>) -> String {
         match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
             Message::Entry(entry) => entry.plain().to_string(),
-            Message::StdinClosed => panic!("unexpected message"),
+            Message::StdinClosed | Message::Request(..) => panic!("unexpected message"),
         }
     }
 
