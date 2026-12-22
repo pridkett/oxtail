@@ -502,6 +502,7 @@ dependencies = [
  "chrono",
  "clap",
  "crossbeam-channel",
+ "libc",
  "log",
  "ratatui",
  "regex",

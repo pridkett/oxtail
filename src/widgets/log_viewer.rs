@@ -1,10 +1,10 @@
 use ansi_parser::{AnsiParser, AnsiSequence, Output};
 use ratatui::{
     buffer::Buffer,
-    layout::Rect,
+    layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Widget},
+    widgets::{block::Title, Block, Borders, Paragraph, Widget},
 };
 
 use regex::Regex;
@@ -138,15 +138,20 @@ impl LogViewer {
         buf: &mut Buffer,
         logs: &LogStorage,
         settings: &LogSettings,
+        status: &str,
     ) {
         let paused = if self.following { "" } else { " [PAUSED]" };
         let line = (self.selected + 1).min(logs.len());
+        let title_style = Style::default()
+            .fg(Color::Magenta)
+            .add_modifier(Modifier::BOLD);
         let block = Block::default().borders(Borders::ALL).title(Span::styled(
             format!("Oxtail - {line}/{}{paused}{}", logs.len(), filter_summary(settings)),
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
+            title_style,
         ));
+        let block = block.title(
+            Title::from(Span::styled(status.to_string(), title_style)).alignment(Alignment::Right),
+        );
         let inner = block.inner(area);
 
         // Make sure the selected entry is on screen
@@ -331,7 +336,7 @@ mod tests {
         };
         let area = Rect::new(0, 0, 30, 7);
         let mut buf = Buffer::empty(area);
-        viewer.render(area, &mut buf, logs, &settings);
+        viewer.render(area, &mut buf, logs, &settings, "");
         let rows = (1..6)
             .map(|y| {
                 let row: String = (1..29).map(|x| buf.get(x, y).symbol.clone()).collect();
