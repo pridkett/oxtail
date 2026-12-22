@@ -1,15 +1,15 @@
-use chrono::{DateTime, Local};
-use crate::log_meta::{Level, LineMeta};
+use jiff::Timestamp;
+use crate::log_meta::{Level, LineMeta, LOCAL};
 use crate::settings::LogSettings;
 use std::sync::Arc;
 use strip_ansi_escapes::strip;
 
 pub struct LogEntry {
-    pub arrived: DateTime<Local>,
+    pub arrived: Timestamp,
     /// The time written in the line itself, if any
-    pub logged: Option<DateTime<Local>>,
+    pub logged: Option<Timestamp>,
     /// Best known time. LogStorage improves on this using nearby lines.
-    pub timestamp: DateTime<Local>,
+    pub timestamp: Timestamp,
     pub level: Option<Level>,
     pub source: Arc<str>,     // e.g., "stdout", "stderr", "file.log"
     pub content: String,      // The actual log message
@@ -29,7 +29,7 @@ impl LogEntry {
             .then(|| String::from_utf8_lossy(&strip(&content_str)).into_owned());
         
         let meta = LineMeta::parse(stripped.as_deref().unwrap_or(&content_str));
-        let arrived = Local::now();
+        let arrived = Timestamp::now();
 
         Self {
             arrived,
@@ -51,7 +51,7 @@ impl LogEntry {
             prefix.push_str(&format!("[{:>6}] ", self.line_number));
         }
         if settings.show_time {
-            prefix.push_str(&format!("[{}] ", self.timestamp.format("%Y-%m-%d %H:%M:%S")));
+            prefix.push_str(&format!("[{}] ", LOCAL.to_datetime(self.timestamp).strftime("%Y-%m-%d %H:%M:%S")));
         }
         if settings.show_source_labels {
             prefix.push_str(&format!("[{}] ", self.source.to_uppercase()));

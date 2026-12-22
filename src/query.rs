@@ -1,10 +1,10 @@
 //! Answers questions about the logs without changing what's on screen.
 
-use chrono::{DateTime, Duration, Local};
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 
 use crate::log_entry::LogEntry;
-use crate::log_meta::{parse_time, Level};
+use crate::log_meta::{parse_time, Level, LOCAL};
 use crate::log_storage::LogStorage;
 use crate::session::{Line, Lines, Query};
 use crate::settings::parse_pattern;
@@ -98,7 +98,7 @@ fn lines(logs: &LogStorage, ids: &[usize]) -> Vec<Line> {
         let text: String = entry.plain().chars().take(MAX_LINE_CHARS).collect();
         Some(Line {
             id,
-            time: entry.timestamp.to_rfc3339(),
+            time: entry.timestamp.display_with_offset(LOCAL.to_offset(entry.timestamp)).to_string(),
             source: entry.source.to_string(),
             line_number: entry.line_number,
             level: entry.level,
@@ -117,7 +117,7 @@ fn parse_optional(pattern: &Option<String>) -> Result<Option<Regex>, String> {
 }
 
 /// A time, or how long ago
-fn parse_when(text: &str) -> Result<DateTime<Local>, String> {
+fn parse_when(text: &str) -> Result<Timestamp, String> {
     let ago = || {
         let (number, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
         let number: i64 = number.parse().ok().filter(|number| *number >= 0)?;
@@ -128,7 +128,8 @@ fn parse_when(text: &str) -> Result<DateTime<Local>, String> {
             "d" => 24 * 60 * 60,
             _ => return None,
         };
-        Local::now().checked_sub_signed(Duration::try_seconds(number.checked_mul(seconds)?)?)
+        let duration = SignedDuration::from_secs(number.checked_mul(seconds)?);
+        Timestamp::now().checked_sub(duration).ok()
     };
     ago()
         .or_else(|| parse_time(text))
