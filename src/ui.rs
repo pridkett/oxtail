@@ -9,9 +9,7 @@ use termion::{
     raw::IntoRawMode,
     event::{Event, Key, MouseEvent, MouseButton},
     cursor,
-    clear,
-    screen::ToAlternateScreen,
-    screen::ToMainScreen,
+    screen::{ToAlternateScreen, ToMainScreen},
 };
 use ratatui::{
     backend::TermionBackend,
@@ -23,6 +21,43 @@ use crate::log_storage::LogStorage;
 use crate::settings::LogSettings;
 use crate::commands::{self, CommandResult};
 use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer, LogViewerExt};
+
+// Report clicks and the wheel (1000) using coordinates that work on wide terminals (1006)
+const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
+const DISABLE_MOUSE: &str = "\x1b[?1006l\x1b[?1000l";
+
+/// Puts the terminal into full-screen mode and undoes it when dropped
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter(out: &mut impl Write) -> io::Result<Self> {
+        // Leave full-screen mode before a panic message prints, or it would be lost
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_terminal();
+            default_hook(info);
+        }));
+
+        write!(out, "{}{}{}", ToAlternateScreen, cursor::Hide, ENABLE_MOUSE)?;
+        out.flush()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        // The panic hook has already done this
+        if !thread::panicking() {
+            restore_terminal();
+        }
+    }
+}
+
+fn restore_terminal() {
+    let mut out = io::stdout();
+    let _ = write!(out, "{}{}{}", DISABLE_MOUSE, cursor::Show, ToMainScreen);
+    let _ = out.flush();
+}
 
 // Helper function to spawn an input handling thread
 fn spawn_input_handler() -> CrossbeamReceiver<Event> {
@@ -49,13 +84,8 @@ pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
     // Set up terminal I/O - direct approach without stacking wrappers
     let mut stdout = io::stdout().into_raw_mode()?;
     
-    // Setup terminal features by writing escape sequences directly
-    // Use raw escape sequences for mouse capture since termion v2.0 might not export them directly
-    write!(stdout, "{}{}[?1000h[?1002h[?1015h[?1006h",
-        termion::screen::ToAlternateScreen,
-        cursor::Hide
-    )?;
-    stdout.flush()?;
+    // Restores the terminal when this function returns, however that happens
+    let _guard = TerminalGuard::enter(&mut stdout)?;
     
     // Prepare backend and terminal
     let backend = TermionBackend::new(stdout);
@@ -246,15 +276,6 @@ pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
         }
     })();
 
-    // Reset terminal state when exiting
-    write!(
-        terminal.backend_mut(),
-        "{}{}{}",
-        termion::screen::ToMainScreen,
-        cursor::Show,
-        termion::clear::All
-    )?;
-    
     // Return any error that occurred
     result
 }

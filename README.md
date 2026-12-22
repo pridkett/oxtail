@@ -53,6 +53,8 @@ cargo run -- <CMD>...
 - PageUp/PageDown - Scroll one page up/down
 - Mouse wheel - Scroll up/down
 
+Oxtail captures the mouse, so hold Shift (Option in iTerm2, Fn in Terminal.app) while dragging to select text.
+
 ## Setup
 
 Install dependencies and build the project with:
