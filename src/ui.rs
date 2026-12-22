@@ -155,6 +155,10 @@ pub fn run_ui(rx: Receiver<LogEntry>) -> Result<()> {
         
                         f.render_log_viewer(log_viewer.clone(), chunks[0], &filtered_logs, &settings);
                         f.render_widget(command_prompt.clone(), chunks[1]);
+                        if let Some(column) = command_prompt.cursor_column() {
+                            let last_column = chunks[1].right().saturating_sub(1);
+                            f.set_cursor((chunks[1].x + column).min(last_column), chunks[1].y);
+                        }
                     })?;
                     
                     last_refresh = now;
