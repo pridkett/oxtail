@@ -26,12 +26,13 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
     Frame, Terminal,
 };
+use crate::docs;
 use crate::log_entry::LogEntry;
 use crate::log_storage::LogStorage;
 use crate::sources::{Message, Sources};
 use crate::settings::{parse_pattern, LogSettings};
 use crate::commands::{self, CommandResult};
-use crate::widgets::{Content, CommandPrompt, CommandInputResult, LogViewer, PromptKind};
+use crate::widgets::{Content, CommandPrompt, CommandInputResult, HelpScreen, LogViewer, PromptKind};
 
 // Report clicks and the wheel (1000) using coordinates that work on wide terminals (1006)
 const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
@@ -100,6 +101,8 @@ const IDLE_WAIT: Duration = Duration::from_millis(30);
 /// Columns to move when scrolling sideways
 const SIDEWAYS_STEP: usize = 20;
 
+const UNKNOWN_KEY: &str = "That key does nothing. Press ? for help";
+
 struct App {
     logs: LogStorage,
     viewer: LogViewer,
@@ -107,6 +110,7 @@ struct App {
     settings: LogSettings,
     sources: Sources,
     show_sources: bool,
+    help: Option<HelpScreen>,
 }
 
 impl App {
@@ -118,6 +122,7 @@ impl App {
             settings: LogSettings::default(),
             sources,
             show_sources: false,
+            help: None,
         }
     }
 
@@ -157,7 +162,7 @@ impl App {
 
     fn restart_process(&mut self) {
         let Some(process) = &mut self.sources.process else {
-            self.prompt.set_status(Some("There's no process to restart".to_string()));
+            self.prompt.set_status(Some("There's no command to restart".to_string()));
             return;
         };
         match process.restart() {
@@ -191,6 +196,9 @@ impl App {
         if self.show_sources {
             self.draw_sources(f, chunks[0]);
         }
+        if let Some(help) = &mut self.help {
+            help.render(chunks[0], f.buffer_mut());
+        }
         f.render_widget(self.prompt.clone(), chunks[1]);
         if let Some(column) = self.prompt.cursor_column() {
             let last_column = chunks[1].right().saturating_sub(1);
@@ -221,6 +229,7 @@ impl App {
     fn handle_event(&mut self, event: Event, size: Rect) -> ControlFlow<()> {
         match event {
             Event::Key(key) if self.prompt.is_active() => self.handle_prompt_key(key),
+            Event::Key(key) if self.help.is_some() => self.handle_help_key(key),
             Event::Key(key) => self.handle_key(key),
             Event::Mouse(mouse) => {
                 self.handle_mouse(mouse, size);
@@ -244,6 +253,20 @@ impl App {
                     CommandResult::Error(err) => {
                         self.prompt.set_status(Some(format!("Error: {}", err)));
                     }
+                    CommandResult::Help(name) => match name {
+                        Some(name) => match docs::help_on(&name) {
+                            Ok(text) => {
+                                self.prompt.add_to_history(cmd);
+                                self.prompt.deactivate();
+                                self.help = Some(HelpScreen::new(text));
+                            }
+                            Err(err) => self.prompt.set_status(Some(err)),
+                        },
+                        None => {
+                            self.prompt.deactivate();
+                            self.show_help();
+                        }
+                    },
                     CommandResult::Restart => {
                         self.prompt.add_to_history(cmd);
                         self.prompt.deactivate();
@@ -273,6 +296,29 @@ impl App {
         ControlFlow::Continue(())
     }
 
+    fn show_help(&mut self) {
+        self.help = Some(HelpScreen::new(docs::guide()));
+    }
+
+    fn handle_help_key(&mut self, key: Key) -> ControlFlow<()> {
+        let Some(help) = &mut self.help else {
+            return ControlFlow::Continue(());
+        };
+        let page = help.height();
+        match key {
+            Key::Ctrl('c') => return ControlFlow::Break(()),
+            Key::Char('q' | '?') | Key::Esc => self.help = None,
+            Key::Char('j') | Key::Down => help.scroll_down(1),
+            Key::Char('k') | Key::Up => help.scroll_up(1),
+            Key::Char(' ') | Key::PageDown => help.scroll_down(page),
+            Key::PageUp => help.scroll_up(page),
+            Key::Char('g') | Key::Home => help.scroll_up(usize::MAX),
+            Key::Char('G') | Key::End => help.scroll_down(usize::MAX),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
     fn handle_key(&mut self, key: Key) -> ControlFlow<()> {
         self.prompt.set_status(None);
         let content = Content { logs: &self.logs, settings: &self.settings };
@@ -282,9 +328,17 @@ impl App {
             Key::Char('/') => self.prompt.activate(PromptKind::Search),
             Key::Char('n') => self.find_next(true),
             Key::Char('N') => self.find_next(false),
+            Key::Char('?') => self.show_help(),
             Key::Char('s') => self.show_sources = !self.show_sources,
             // Only once it has stopped, so a stray key press can't interrupt it
             Key::Char('R') if self.sources.process_exit.is_some() => self.restart_process(),
+            Key::Char('R') => {
+                let status = match self.sources.process {
+                    Some(_) => "The command is still running. Use :restart to restart it anyway",
+                    None => "There's no command to restart",
+                };
+                self.prompt.set_status(Some(status.to_string()));
+            }
             Key::Esc if self.show_sources => self.show_sources = false,
             Key::Esc => self.settings.search = None,
             Key::Char('r') => self.settings.show_raw = !self.settings.show_raw,
@@ -303,7 +357,7 @@ impl App {
             Key::Char('l') | Key::Right => self.viewer.scroll_right(SIDEWAYS_STEP),
             Key::PageUp => self.viewer.page_up(content),
             Key::PageDown => self.viewer.page_down(content),
-            _ => {}
+            _ => self.prompt.set_status(Some(UNKNOWN_KEY.to_string())),
         }
         ControlFlow::Continue(())
     }
@@ -343,6 +397,14 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent, size: Rect) {
+        if let Some(help) = &mut self.help {
+            match mouse {
+                MouseEvent::Press(MouseButton::WheelUp, _, _) => help.scroll_up(3),
+                MouseEvent::Press(MouseButton::WheelDown, _, _) => help.scroll_down(3),
+                _ => {}
+            }
+            return;
+        }
         match mouse {
             MouseEvent::Press(MouseButton::WheelUp, _, _) => {
                 self.viewer.scroll_up(3, Content { logs: &self.logs, settings: &self.settings });
@@ -454,5 +516,60 @@ mod tests {
         press(&mut app, ":3\n:filter a\n");
         assert_eq!(app.logs.len(), 3);
         assert_eq!(app.logs.get(app.viewer.selected()).unwrap().plain(), "a2");
+    }
+
+    /// Every key that could be pressed, named the way the docs name it
+    fn all_keys() -> Vec<(String, Key)> {
+        let mut keys = vec![
+            ("Down".to_string(), Key::Down),
+            ("Up".to_string(), Key::Up),
+            ("Left".to_string(), Key::Left),
+            ("Right".to_string(), Key::Right),
+            ("PageDown".to_string(), Key::PageDown),
+            ("PageUp".to_string(), Key::PageUp),
+            ("Home".to_string(), Key::Home),
+            ("End".to_string(), Key::End),
+            ("Esc".to_string(), Key::Esc),
+        ];
+        keys.extend(('!'..='~').map(|c| (c.to_string(), Key::Char(c))));
+        keys.extend(('a'..='z').map(|c| (format!("Ctrl+{}", c.to_uppercase()), Key::Ctrl(c))));
+        keys
+    }
+
+    #[test]
+    fn documented_keys_match_the_ones_that_work() {
+        let documented: Vec<&str> = docs::KEYS
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().flat_map(|doc| doc.keys))
+            .copied()
+            .collect();
+        for (name, key) in all_keys() {
+            let mut app = app(&["one"]);
+            let _ = app.handle_key(key);
+            let works = app.prompt.status() != Some(UNKNOWN_KEY);
+            assert_eq!(works, documented.contains(&name.as_str()), "{name}");
+        }
+        for name in documented {
+            assert!(all_keys().iter().any(|(known, _)| known == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn help_opens_scrolls_and_closes() {
+        let mut app = app(&["one"]);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        let mut screen = |app: &mut App| {
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let cells = &terminal.backend().buffer().content;
+            cells.iter().map(|cell| cell.symbol.as_str()).collect::<String>()
+        };
+        press(&mut app, "?");
+        assert!(screen(&mut app).contains("Getting started"));
+        press(&mut app, "G");
+        assert!(screen(&mut app).contains("Active filters are shown"));
+        press(&mut app, "q:help filter\n");
+        assert!(screen(&mut app).contains(":filter timeout|refused"));
+        press(&mut app, "q");
+        assert!(!screen(&mut app).contains("Help"));
     }
 }
