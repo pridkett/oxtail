@@ -22,6 +22,7 @@ use termion::{
 };
 use ratatui::{
     backend::TermionBackend,
+    buffer::Buffer,
     layout::{Constraint, Direction, Layout},
     layout::Rect,
     style::{Color, Style},
@@ -110,6 +111,20 @@ const UNKNOWN_KEY: &str = "That key does nothing. Press ? for help";
 
 fn to_reply(value: impl Serialize) -> Reply {
     serde_json::to_value(value).map_err(|err| err.to_string())
+}
+
+/// Logs, file names and agents can all contain control characters, which could
+/// make the terminal do things such as change the clipboard. This is the last
+/// step before drawing, so nothing gets around it.
+fn remove_control_characters(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        if cell.symbol.contains(char::is_control) {
+            cell.symbol.retain(|c| !c.is_control());
+            if cell.symbol.is_empty() {
+                cell.symbol.push(' ');
+            }
+        }
+    }
 }
 
 struct App {
@@ -288,6 +303,11 @@ impl App {
     }
 
     fn draw(&mut self, f: &mut Frame) {
+        self.draw_contents(f);
+        remove_control_characters(f.buffer_mut());
+    }
+
+    fn draw_contents(&mut self, f: &mut Frame) {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(1), Constraint::Length(1)])
@@ -702,5 +722,21 @@ mod tests {
         assert_eq!((status.lines, status.view.visible_lines), (3, 2));
         assert_eq!(status.view.filter.as_deref(), Some("a"));
         assert!(!status.view.following);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let hostile = "x\x1b]52;c;SEFDS0VE\x07y\u{9b}31m\x07\x08\x7f\x1bPq\x1b\\z";
+        let mut app = app(&[hostile, "\u{9b}2J\x08"]);
+        app.sources.files = vec![hostile.to_string(), "b".to_string()];
+        app.show_sources = true;
+        app.report_agent(hostile.to_string());
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        for raw in [false, true] {
+            app.settings.show_raw = raw;
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let cells = &terminal.backend().buffer().content;
+            assert!(cells.iter().all(|cell| !cell.symbol.contains(char::is_control)));
+        }
     }
 }
