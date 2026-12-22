@@ -1,4 +1,5 @@
-use ansi_parser::{AnsiParser, AnsiSequence, Output};
+use std::sync::LazyLock;
+
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Rect},
@@ -469,28 +470,35 @@ fn highlight_matches(spans: Vec<Span<'static>>, regex: &Regex) -> Vec<Span<'stat
     result
 }
 
-/// Turn ANSI colour codes into styles, dropping every other escape sequence
+/// A color code, such as ESC[1;31m
+static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[([0-9;]*)m").unwrap());
+
+/// Turn ANSI color codes into styles, dropping every other escape sequence
 fn ansi_spans(text: &str, base: Style) -> Vec<Span<'static>> {
     let mut style = base;
     let mut spans = Vec::new();
-    for piece in text.ansi_parse() {
-        match piece {
-            Output::TextBlock(text) => spans.push(Span::styled(text.to_string(), style)),
-            Output::Escape(AnsiSequence::SetGraphicsMode(codes)) => {
-                style = apply_sgr(style, base, &codes);
-            }
-            Output::Escape(_) => {}
+    let mut push = |piece: &str, style| {
+        let piece = strip_ansi_escapes::strip_str(piece);
+        if !piece.is_empty() {
+            spans.push(Span::styled(piece, style));
         }
+    };
+    let mut start = 0;
+    for found in SGR.captures_iter(text) {
+        let code = found.get(0).unwrap();
+        push(&text[start..code.start()], style);
+        // An empty code means 0, and so does one too big to be valid
+        let codes: Vec<u8> = found[1].split(';').map(|code| code.parse().unwrap_or(0)).collect();
+        style = apply_sgr(style, base, &codes);
+        start = code.end();
     }
+    push(&text[start..], style);
     spans
 }
 
 fn apply_sgr(mut style: Style, base: Style, codes: &[u8]) -> Style {
     let reset_fg = |style: Style| Style { fg: base.fg, ..style };
     let mut codes = codes.iter().copied();
-    if codes.len() == 0 {
-        return base;
-    }
     while let Some(code) = codes.next() {
         style = match code {
             0 => base,
@@ -674,6 +682,16 @@ mod tests {
             .map(|s| (s.content.as_ref(), s.style.bg.is_some()))
             .collect();
         assert_eq!(found, [("an ", false), ("er", true), ("ror", true), (" here", false)]);
+    }
+
+    #[test]
+    fn drops_escapes_that_are_not_colors() {
+        let text = "a\x1b]52;c;SEFDS0VE\x07b\x1b[2Jc\x1b]0;title\x1b\\d\x1b[me\x1b]52;c;";
+        let joined: String = ansi_spans(text, Style::default())
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(joined, "abcde");
     }
 
     #[test]
