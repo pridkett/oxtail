@@ -11,6 +11,7 @@ mod log_entry;
 mod log_storage;
 mod widgets;
 mod file_watcher;
+mod line_reader;
 mod stdin_reader;
 
 #[derive(Parser, Debug)]
@@ -119,9 +120,8 @@ fn main() -> Result<()> {
         }
 
         // In interactive mode, we can safely enable stdin reading if stdin is not a terminal
-        // but only if other sources are also present
         if !atty::is(atty::Stream::Stdin) {
-            stdin_reader::start_reading_stdin(tx.clone()).context("Failed to initialize input reader")?;
+            stdin_reader::start_reading_stdin(tx.clone());
         }
 
         // Run the neon-styled UI to display output

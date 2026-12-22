@@ -1,8 +1,9 @@
 use anyhow::Result;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
+use crate::line_reader::for_each_line;
 use crate::log_entry::LogEntry;
 
 pub fn start_process(cmd: &str, args: &[&str], tx: Sender<LogEntry>) -> Result<()> {
@@ -18,30 +19,16 @@ pub fn start_process(cmd: &str, args: &[&str], tx: Sender<LogEntry>) -> Result<(
     // Capture stdout in a separate thread
     let tx_stdout = tx.clone();
     thread::spawn(move || {
-        let mut line_number = 1;
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            if let Ok(l) = line {
-                let mut entry = LogEntry::new("stdout", l);
-                entry.line_number = line_number;
-                let _ = tx_stdout.send(entry);
-                line_number += 1;
-            }
-        }
+        let _ = for_each_line(BufReader::new(stdout), |line| {
+            tx_stdout.send(LogEntry::new("stdout", line)).is_ok()
+        });
     });
 
     // Capture stderr in a separate thread
     thread::spawn(move || {
-        let mut line_number = 1;
-        let reader = BufReader::new(stderr);
-        for line in reader.lines() {
-            if let Ok(l) = line {
-                let mut entry = LogEntry::new("stderr", l);
-                entry.line_number = line_number;
-                let _ = tx.send(entry);
-                line_number += 1;
-            }
-        }
+        let _ = for_each_line(BufReader::new(stderr), |line| {
+            tx.send(LogEntry::new("stderr", line)).is_ok()
+        });
     });
 
     Ok(())

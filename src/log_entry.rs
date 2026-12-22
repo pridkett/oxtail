@@ -14,7 +14,8 @@ pub struct LogEntry {
 
 impl LogEntry {
     pub fn new(source: impl Into<String>, content: impl Into<String>) -> Self {
-        let content_str = content.into();
+        // Terminals can't place tabs inside a widget, and stripping would drop them
+        let content_str = content.into().replace('\t', "    ");
         
         // Strip ANSI escape codes to get plain text content
         let stripped_bytes = strip(content_str.as_bytes());
@@ -79,5 +80,22 @@ impl LogEntry {
 
     pub fn get_content_plain_len(&self) -> usize {
         self.content_plain.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_ansi_and_detects_json() {
+        let entry = LogEntry::new("a.log", "\x1b[31m{\"a\":1}\x1b[0m");
+        assert_eq!(entry.content_plain, "{\"a\":1}");
+        assert!(entry.is_json);
+    }
+
+    #[test]
+    fn keeps_tabs_as_spaces() {
+        assert_eq!(LogEntry::new("a.log", "a\tb").content_plain, "a    b");
     }
 }
