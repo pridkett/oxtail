@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use regex::{Regex, RegexBuilder};
 
+use crate::log_meta::Level;
+
 /// Which sources are shown. Names ignore case.
 #[derive(Clone)]
 pub struct SourceVisibility {
@@ -49,6 +51,15 @@ pub fn parse_pattern(pattern: &str) -> Result<Regex, String> {
         })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum SortBy {
+    /// The time in each line, where there is one
+    #[default]
+    Time,
+    /// When oxtail read each line
+    Arrival,
+}
+
 // Global settings
 pub struct LogSettings {
     pub sources: SourceVisibility,
@@ -56,6 +67,9 @@ pub struct LogSettings {
     pub filter_in: Option<Regex>,
     /// Hide entries that match this
     pub filter_out: Option<Regex>,
+    /// Only show entries at this level or above
+    pub min_level: Option<Level>,
+    pub sort_by: SortBy,
     /// Current search, highlighted wherever it matches
     pub search: Option<Regex>,
 
@@ -73,6 +87,8 @@ impl Default for LogSettings {
             sources: SourceVisibility::default(),
             filter_in: None,
             filter_out: None,
+            min_level: None,
+            sort_by: SortBy::default(),
             search: None,
             show_time: true,
             show_source_labels: true,

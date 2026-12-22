@@ -25,7 +25,9 @@ Press `:` to enter command mode, where you can type commands to modify the displ
 - `:hide_meta time/source/lines/filetype` - Hide the specified metadata.
 - `:filter <regex>` - Only show lines that match. Leave out the regex to clear it.
 - `:filter-out <regex>` - Hide lines that match. Leave out the regex to clear it.
-- `:clear` - Clear both filters and the search.
+- `:level trace/debug/info/warn/error/fatal/all` - Only show lines at this level or above. Lines without a level are hidden.
+- `:sort time/arrival` - Order lines by the time written in them (the default) or by when oxtail read them.
+- `:clear` - Clear the filters, level and the search.
 - `:q` or `:quit` - Exit the application.
 
 Command mode features include:
@@ -38,6 +40,12 @@ Command mode features include:
   - Ctrl+U: Kill to beginning of line
   - Ctrl+W: Delete word backward
   - Ctrl+R: Reverse search through command history
+
+## Times and levels
+
+Oxtail reads the time in each line and uses it to merge all your sources into one timeline. It understands ISO 8601 and similar formats, syslog, web server access logs, and common JSON fields. Times without a zone are taken to be local. Lines without a time stay with the line before them, so stack traces aren't split up.
+
+Levels are read from words like `ERROR`, `[error]` and `level=error`, and from JSON.
 
 ## Usage
 
