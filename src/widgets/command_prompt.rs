@@ -3,10 +3,12 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
-    text::Span,
+    text::{Line, Span},
     widgets::Widget,
 };
 use unicode_width::UnicodeWidthStr;
+
+use crate::docs;
 
 /// What the prompt is being used for
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,6 +187,11 @@ impl CommandPrompt {
         self.status = status;
     }
     
+    #[cfg(test)]
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+    
     /// Add a command to history
     pub fn add_to_history(&mut self, command: String) {
         self.history().add(command);
@@ -201,6 +208,46 @@ impl CommandPrompt {
     fn search_history(&mut self) -> Option<String> {
         let query = self.search_query.clone();
         self.history().search(&query)
+    }
+
+    /// Finish typing a command's name, as far as it's clear which one is meant
+    fn complete(&mut self) {
+        if self.kind != PromptKind::Command || self.buffer.contains(' ') {
+            return;
+        }
+        let commands = docs::commands_starting_with(&self.buffer);
+        let Some(first) = commands.first() else {
+            return;
+        };
+        let first = first.names[0];
+        let shared = (self.buffer.len()..=first.len())
+            .rev()
+            .find(|&end| commands.iter().all(|doc| doc.names[0].starts_with(&first[..end])))
+            .unwrap_or(self.buffer.len());
+        self.buffer = first[..shared].to_string();
+        if commands.len() == 1 && !commands[0].args.is_empty() {
+            self.buffer.push(' ');
+        }
+        self.cursor_position = self.buffer.len();
+    }
+
+    /// What could be typed next
+    fn hint(&self) -> String {
+        if self.kind == PromptKind::Search {
+            return if self.buffer.is_empty() { "regex" } else { "" }.to_string();
+        }
+        let name = self.buffer.split(' ').next().unwrap_or_default();
+        if let Some(doc) = docs::find_command(name) {
+            return format!("{} - {}", doc.usage(), doc.summary);
+        }
+        if self.buffer.contains(' ') {
+            return String::new();
+        }
+        let names: Vec<_> = docs::commands_starting_with(name)
+            .iter()
+            .map(|doc| doc.names[0])
+            .collect();
+        names.join("  ")
     }
 
     /// Start of the character before the cursor
@@ -294,6 +341,7 @@ impl CommandPrompt {
                         return (true, CommandInputResult::Command(cmd));
                     }
                 },
+                Key::Char('\t') => self.complete(),
                 Key::Ctrl('a') => {
                     // Ctrl+A: Move to beginning of line
                     self.cursor_position = 0;
@@ -403,7 +451,7 @@ impl Widget for CommandPrompt {
             let normal_text = self
                 .status
                 .as_deref()
-                .unwrap_or("Press ':' to enter command mode, '/' to search");
+                .unwrap_or("Press ? for help, : for commands, / to search");
             let span = Span::styled(normal_text, Style::default().fg(Color::Gray));
             buf.set_span(area.x, area.y, &span, area.width);
             return;
@@ -422,8 +470,12 @@ impl Widget for CommandPrompt {
             Style::default().fg(Color::White)
         };
         
-        let span = Span::styled(display_text, style);
-        buf.set_span(area.x, area.y, &span, area.width);
+        let mut spans = vec![Span::styled(display_text, style)];
+        if !self.search_mode && self.status.is_none() {
+            let hint = format!("    {}", self.hint());
+            spans.push(Span::styled(hint, Style::default().fg(Color::DarkGray)));
+        }
+        buf.set_line(area.x, area.y, &Line::from(spans), area.width);
     }
 }
 
@@ -464,6 +516,26 @@ mod tests {
         prompt.handle_key_event(Key::Ctrl('w'));
         prompt.handle_key_event(Key::Ctrl('w'));
         assert_eq!(prompt.buffer, "");
+    }
+
+    #[test]
+    fn tab_completes_commands() {
+        let complete = |text: &str| {
+            let mut prompt = typed(text);
+            prompt.handle_key_event(Key::Char('\t'));
+            prompt.buffer
+        };
+        assert_eq!(complete("lev"), "level ");
+        assert_eq!(complete("f"), "filter");
+        assert_eq!(complete("cl"), "clear");
+        assert_eq!(complete("zzz"), "zzz");
+        assert_eq!(complete("filter a"), "filter a");
+    }
+
+    #[test]
+    fn hints_describe_the_command() {
+        assert_eq!(typed("filt").hint(), "filter  filter-out");
+        assert!(typed("level warn").hint().starts_with("level trace|debug"));
     }
 
     #[test]

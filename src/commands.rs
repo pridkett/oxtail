@@ -6,6 +6,8 @@ pub enum CommandResult {
     Error(String),
     Quit,
     Restart,
+    /// Show help, on a command or topic if one was named
+    Help(Option<String>),
 }
 
 pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
@@ -20,6 +22,8 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
         "q" | "quit" => {
             CommandResult::Quit
         },
+        
+        "help" => CommandResult::Help(parts.get(1).map(|name| name.to_string())),
         
         "restart" => CommandResult::Restart,
         
@@ -142,7 +146,7 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
             }
         },
         
-        _ => CommandResult::Error(format!("Unknown command: {}", parts[0]))
+        _ => CommandResult::Error(format!("Unknown command: {}. Try :help", parts[0]))
     }
 }
 

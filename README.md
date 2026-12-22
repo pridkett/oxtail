@@ -6,93 +6,145 @@ March 2025
 
 Note: this project is almost entirely vibe coded after I got annoyed with lnav.
 
-Oxtail is a terminal user interface application for viewing logs. It uses [ratatui](https://github.com/ratatui-org/ratatui) for rendering and supports both keyboard and mouse input for scrolling through logs.
+Oxtail is a terminal log viewer. It follows files, piped input and the output of a command, and merges them into one searchable timeline ordered by the time in each line.
 
-## Features
+## Installing
 
-- Displays logs in a scrollable window.
-- Scroll using keyboard input (Up/Down, PageUp/PageDown).
-- Scroll using mouse wheel events (scroll up/down).
-- Command mode for filtering and customizing the display.
+You need [Rust](https://rustup.rs) 1.88 or later, on macOS or Linux.
 
-## Command Mode
+```bash
+cargo install --git https://github.com/pridkett/oxtail
+```
 
-Press `:` to enter command mode, where you can type commands to modify the display:
+Oxtail documents itself. Press `?` inside it, or run `oxtail --help` for a summary and `oxtail guide` for everything below.
 
-- `:show_source stdout/stderr/stdin/<filename>/all` - Show logs from the specified source.
-- `:hide_source stdout/stderr/stdin/<filename>/all` - Hide logs from the specified source.
-- `:show_meta time/source/lines/filetype` - Show the specified metadata.
-- `:hide_meta time/source/lines/filetype` - Hide the specified metadata.
-- `:filter <regex>` - Only show lines that match. Leave out the regex to clear it.
-- `:filter-out <regex>` - Hide lines that match. Leave out the regex to clear it.
-- `:level trace/debug/info/warn/error/fatal/all` - Only show lines at this level or above. Lines without a level are hidden.
-- `:sort time/arrival` - Order lines by the time written in them (the default) or by when oxtail read them.
-- `:wrap on/off` - Wrap long lines (the default) or cut them off at the edge.
-- `:clear` - Clear the filters, level and the search.
-- `:restart` - Restart the command, stopping it first if it's still running.
-- `:q` or `:quit` - Exit the application.
+<!-- guide:start, generated from src/docs.rs -->
 
-Command mode features include:
-- Command history navigation with up/down arrow keys
-- Text editing with left/right arrow keys and cursor positioning
-- Readline-like bindings:
-  - Ctrl+A: Move to start of line
-  - Ctrl+E: Move to end of line
-  - Ctrl+K: Kill (delete) to end of line
-  - Ctrl+U: Kill to beginning of line
-  - Ctrl+W: Delete word backward
-  - Ctrl+R: Reverse search through command history
+## Getting started
+
+Give oxtail files to follow, a command to run after `--`, piped input, or any mix of them:
+
+```
+oxtail app.log error.log
+oxtail -- docker logs -f ollama
+oxtail app.log -- npm start
+journalctl -f | oxtail
+```
+
+Everything is merged into one timeline that follows new lines as they arrive. Moving up pauses it and highlights the current line, and reaching the end starts following again.
+
+Press `?` for help, `:` to type a command, `/` to search and `q` to quit.
+
+## Keys
+
+**Moving around**
+
+- `j` or `Down` - Next line
+- `k` or `Up` - Previous line
+- `PageDown` - Next page
+- `PageUp` - Previous page
+- `g` or `<` or `Home` - Go to the start
+- `G` or `>` or `End` - Go to the end and follow new lines
+- `p` - Pause, or follow new lines again
+- `h` or `Left` - Scroll left, when wrapping is off
+- `l` or `Right` - Scroll right, when wrapping is off
+
+**Finding things**
+
+- `/` - Search
+- `n` - Next match
+- `N` - Previous match
+- `Esc` - Clear the search, or close what's open
+
+**Everything else**
+
+- `:` - Type a command, or a line number to go to
+- `?` - Show help
+- `s` - Show the status of each source
+- `R` - Restart the command after it stops
+- `w` - Turn wrapping on or off
+- `r` - Turn the log's own colors on or off
+- `q` or `Ctrl+C` - Quit, stopping the command if there is one
+
+**While typing**
+
+- `Tab` - Complete the command's name
+- `Up` or `Down` - Go through earlier commands or searches
+- `Ctrl+R` - Search through them
+- `Ctrl+A` or `Ctrl+E` - Go to the start or end
+- `Ctrl+W` - Delete the word before the cursor
+- `Ctrl+U` or `Ctrl+K` - Delete everything before or after the cursor
+- `Esc` - Cancel
+
+## Commands
+
+Press `:` to type one of these.
+
+- `:filter [regex]` - Only show lines that match. Leave out the regex to clear it.
+- `:filter-out [regex]` - Hide lines that match. Leave out the regex to clear it.
+- `:level trace|debug|info|warn|error|fatal|all` - Only show lines at this level or above. Hides lines without a level, except indented ones such as stack traces, which count as part of the line before them.
+- `:clear` - Clear the filters, level and search.
+- `:hide <source>|all` - Hide a source. Sources are `stdout`, `stderr`, `stdin`, `oxtail` for its own notes, and file names. Case doesn't matter. Also `:hide_source`.
+- `:show <source>|all` - Show a hidden source. To see just one source, hide them all first. Also `:show_source`.
+- `:sort time|arrival` - Order lines by the time written in them, or by when oxtail read them.
+- `:wrap on|off` - Wrap long lines, or cut them off at the edge.
+- `:show_meta time|source|lines|filetype|ansi` - Show extra details about each line. `lines` is the line number within its source, `filetype` marks JSON, and `ansi` uses the log's own colors.
+- `:hide_meta time|source|lines|filetype|ansi` - Hide those details.
+- `:restart` - Restart the command, stopping it first if it's running.
+- `:help [command|topic]` - Show help.
+- `:quit` - Quit, stopping the command if there is one. Also `:q`.
+
+## Sources
+
+Every line comes from a source: `stdin`, the command's `stdout` and `stderr`, or a file, which goes by its name. The top right corner sums them up. Press `s` or click it for details.
+
+- **Files** are followed like `tail -F` does, so they can be truncated, rotated or replaced.
+- **Commands** run until you quit. oxtail then stops the command and anything it started, killing whatever is left after two seconds. A command that stops by itself can be restarted with `R`. Commands can't read the keyboard.
+- **`oxtail`** is the source of its own notes, such as when a command stopped.
+
+oxtail captures the mouse for scrolling and clicking. To select text, hold Shift while dragging (Option in iTerm2, Fn in Terminal.app).
 
 ## Times and levels
 
-Oxtail reads the time in each line and uses it to merge all your sources into one timeline. It understands ISO 8601 and similar formats, syslog, web server access logs, and common JSON fields. Times without a zone are taken to be local, or UTC if you pass `--utc`, which helps with containers. Lines without a time stay with the line before them, so stack traces aren't split up.
+oxtail reads the time in each line to put all sources in order. It understands ISO 8601 and similar formats, syslog, web server access logs, and the `timestamp`, `@timestamp`, `time` and `ts` fields in JSON.
 
-Levels are read from words like `ERROR`, `[error]` and `level=error`, and from JSON.
+- Times without a zone are taken to be local. Pass `--utc` if they're UTC, as in many containers.
+- Lines without a time stay with the line before them, so stack traces aren't split up.
+- In a source with no times at all, lines get the time they were read.
+- `:sort arrival` ignores the times in lines.
 
-## Usage
+Levels come from words like `ERROR`, `[error]` and `level=error`, and from the `level`, `severity` and `lvl` fields in JSON. They set the color of each line.
 
-Build and run the application with Cargo. Make sure to provide the required arguments as per the application's help.
+## Filters and searches
 
-```bash
-cargo run -- <CMD>...
-```
+`:filter`, `:filter-out` and `/` take a regex in [Rust's syntax](https://docs.rs/regex/#syntax). Case only matters if the pattern contains a capital letter.
 
-## Keyboard Controls
+A search goes to the first match from the current line on. If there isn't one, it goes to the closest match before it, so while following new lines you get the most recent match.
 
-- `q` or Ctrl+C - Quit the application, stopping the command if there is one
-- `:` - Enter command mode. Type a number to jump to that line.
-- `ESC` - Exit command mode
-- `j`/`k` or Down/Up - Move one line
-- PageDown/PageUp - Move one page
-- `g`/`G` or Home/End - Jump to the start or end
-- `/` - Search with a regex. `n` and `N` go to the next and previous match, `ESC` clears the highlight.
-- `s` - Show the status of each source. Clicking the summary in the top right does the same.
-- `R` - Restart the command after it stops
-- `p` - Pause, or go back to following new lines
-- `w` - Turn wrapping of long lines on or off
-- `h`/`l` or Left/Right - Scroll sideways when wrapping is off
-- `r` - Show or hide the log's own colors
-- Mouse wheel - Scroll up/down
+Active filters are shown in the title. `:clear` removes them all.
 
-Filters and searches ignore case unless the pattern contains a capital letter.
+<!-- guide:end -->
 
-Moving up pauses the view and highlights the current line. Reaching the end starts following again.
-
-Oxtail captures the mouse, so hold Shift (Option in iTerm2, Fn in Terminal.app) while dragging to select text.
-
-## Setup
-
-Install dependencies and build the project with:
+## Development
 
 ```bash
-cargo build
+cargo run -- app.log     # run it
+cargo test               # test it
 ```
 
-Then, run the application with:
+The guide above is generated from `src/docs.rs`, and a test fails if it's out of date. After changing the docs, update it with `UPDATE_README=1 cargo test readme`.
 
-```bash
-cargo run -- <CMD>...
-```
+| Path | What it does |
+|---|---|
+| `src/main.rs` | Reads the arguments and starts each source |
+| `src/file_watcher.rs`, `stdin_reader.rs`, `process_handler.rs` | Read lines from each kind of source |
+| `src/log_entry.rs`, `log_meta.rs` | Turn a line into an entry with a time and level |
+| `src/log_storage.rs` | Holds every entry and an ordered view of the visible ones |
+| `src/commands.rs`, `settings.rs` | Run `:` commands and hold what they change |
+| `src/ui.rs`, `src/widgets/` | The event loop and what's on screen |
+| `src/docs.rs` | All documentation |
+
+To make a release, set the version in `Cargo.toml` and push a matching tag such as `v0.2.0`. Running the Release workflow by hand builds everything without publishing it.
 
 ## License
 

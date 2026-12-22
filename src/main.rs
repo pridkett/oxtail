@@ -1,5 +1,4 @@
-use clap::Parser;
-use clap::CommandFactory;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use std::sync::mpsc;
 use anyhow::{Result, Context};
 use std::path::PathBuf;
@@ -9,6 +8,7 @@ mod process_handler;
 mod ui;
 mod settings;
 mod commands;
+mod docs;
 mod log_entry;
 mod log_meta;
 mod log_storage;
@@ -19,41 +19,7 @@ mod sources;
 mod stdin_reader;
 
 #[derive(Parser, Debug)]
-#[command(
-    author, 
-    version, 
-    about,
-    long_about = "Monitor files and process output in a neon-themed terminal UI.
-    
-Key Bindings:
-  - q: Quit the application
-  - : (colon): Enter command mode
-  - Up Arrow: Scroll up one line
-  - Down Arrow: Scroll down one line
-  - / (slash): Search, then n/N for next/previous match
-  - s: Show the status of each source
-  - R: Restart the command after it stops
-  - PageUp: Scroll up one page
-  - PageDown: Scroll down one page
-    
-Commands:
-  - :restart
-  - :level trace/debug/info/warn/error/fatal/all
-  - :sort time/arrival
-  - :filter <regex>, :filter-out <regex>, :clear
-  - :show_source stdout/stderr/stdin/<filename>/all
-  - :hide_source stdout/stderr/stdin/<filename>/all
-  - :show_meta time/source/lines
-  - :hide_meta time/source/lines
-    
-Usage:
-  oxtail [FILES]... [-- COMMAND [ARGS]...]
-For example:
-  oxtail a.log b.log -- ./server
-  oxtail error.log -- npm start
-  oxtail app.log test.log
-  cat log.txt | oxtail"
-)]
+#[command(version, about, args_conflicts_with_subcommands = true)]
 struct Args {
     /// Files to monitor
     #[arg(value_parser = clap::value_parser!(PathBuf))]
@@ -66,21 +32,40 @@ struct Args {
     /// The command to run followed by its arguments (after --)
     #[arg(last = true)]
     cmd: Vec<String>,
+
+    #[command(subcommand)]
+    subcommand: Option<Subcommand>,
 }
 
-use std::io::{self, IsTerminal};
+#[derive(clap::Subcommand, Debug)]
+enum Subcommand {
+    /// Print the full guide, or the part about a command or topic
+    Guide { name: Option<String> },
+}
+
+use std::io::{self, IsTerminal, Write};
 use std::fs::File;
 use chrono::Local;
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut command = Args::command().after_long_help(docs::long_help());
+    let args = Args::from_arg_matches(&command.get_matches_mut())?;
+    if let Some(Subcommand::Guide { name }) = args.subcommand {
+        let text = match name {
+            Some(name) => docs::help_on(&name).map_err(anyhow::Error::msg)?,
+            None => docs::guide(),
+        };
+        // Stop quietly if the reader goes away, as when piped into head
+        let _ = writeln!(io::stdout(), "{}", text.trim_end());
+        return Ok(());
+    }
     if args.utc {
         log_meta::assume_utc();
     }
 
     // Only show help if we have no inputs at all (no files, no command, and no stdin)
     if args.files.is_empty() && args.cmd.is_empty() && io::stdin().is_terminal() {
-        Args::command().print_help().context("Failed to print help")?;
+        command.print_help().context("Failed to print help")?;
         println!();
         return Ok(());
     }
