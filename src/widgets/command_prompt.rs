@@ -6,6 +6,7 @@ use ratatui::{
     text::Span,
     widgets::Widget,
 };
+use unicode_width::UnicodeWidthStr;
 
 /// Result returned after command input is complete
 #[derive(Debug, Clone)]
@@ -105,7 +106,7 @@ impl CommandHistory {
 pub struct CommandPrompt {
     /// The current input buffer
     buffer: String,
-    /// Current cursor position within the buffer
+    /// Cursor position as a byte offset, always on a character boundary
     cursor_position: usize,
     /// Command history
     history: CommandHistory,
@@ -174,6 +175,30 @@ impl CommandPrompt {
         self.history.add(command);
     }
     
+    /// Start of the character before the cursor
+    fn previous_boundary(&self) -> usize {
+        self.buffer[..self.cursor_position]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    /// Text shown before the buffer
+    fn prefix(&self) -> String {
+        if self.search_mode {
+            format!("(reverse-i-search)`{}': ", self.search_query)
+        } else {
+            ":".to_string()
+        }
+    }
+
+    /// Screen column of the cursor, or None when the prompt isn't active
+    pub fn cursor_column(&self) -> Option<u16> {
+        let before_cursor = &self.buffer[..self.cursor_position];
+        self.active
+            .then(|| (self.prefix().width() + before_cursor.width()) as u16)
+    }
+
     /// Handle keyboard input, returning whether the input was consumed
     /// and any completed command
     pub fn handle_key_event(&mut self, key: Key) -> (bool, CommandInputResult) {
@@ -258,20 +283,14 @@ impl CommandPrompt {
                 },
                 Key::Ctrl('w') => {
                     // Ctrl+W: Delete word backward
-                    let mut new_pos = self.cursor_position;
-                    // Skip spaces
-                    while new_pos > 0 && self.buffer.chars().nth(new_pos - 1).unwrap_or(' ').is_whitespace() {
-                        new_pos -= 1;
-                    }
-                    // Skip non-spaces
-                    while new_pos > 0 && !self.buffer.chars().nth(new_pos - 1).unwrap_or(' ').is_whitespace() {
-                        new_pos -= 1;
-                    }
-                    
-                    if new_pos < self.cursor_position {
-                        self.buffer.replace_range(new_pos..self.cursor_position, "");
-                        self.cursor_position = new_pos;
-                    }
+                    let before = self.buffer[..self.cursor_position].trim_end();
+                    let new_pos = before
+                        .char_indices()
+                        .rev()
+                        .find(|(_, c)| c.is_whitespace())
+                        .map_or(0, |(i, c)| i + c.len_utf8());
+                    self.buffer.replace_range(new_pos..self.cursor_position, "");
+                    self.cursor_position = new_pos;
                 },
                 Key::Ctrl('r') => {
                     // Ctrl+R: Reverse search
@@ -282,22 +301,16 @@ impl CommandPrompt {
                     self.status = None; // Clear status when editing
                     
                     // Insert character at cursor position
-                    if self.cursor_position >= self.buffer.len() {
-                        self.buffer.push(c);
-                    } else {
-                        self.buffer.insert(self.cursor_position, c);
-                    }
-                    self.cursor_position += 1;
+                    self.buffer.insert(self.cursor_position, c);
+                    self.cursor_position += c.len_utf8();
                 },
                 Key::Backspace => {
                     self.status = None; // Clear status when editing
                     
                     // Handle backspace at cursor position
                     if self.cursor_position > 0 {
-                        self.cursor_position -= 1;
-                        if self.cursor_position < self.buffer.len() {
-                            self.buffer.remove(self.cursor_position);
-                        }
+                        self.cursor_position = self.previous_boundary();
+                        self.buffer.remove(self.cursor_position);
                     }
                 },
                 Key::Delete => {
@@ -309,14 +322,12 @@ impl CommandPrompt {
                 },
                 Key::Left => {
                     // Move cursor left
-                    if self.cursor_position > 0 {
-                        self.cursor_position -= 1;
-                    }
+                    self.cursor_position = self.previous_boundary();
                 },
                 Key::Right => {
                     // Move cursor right
-                    if self.cursor_position < self.buffer.len() {
-                        self.cursor_position += 1;
+                    if let Some(c) = self.buffer[self.cursor_position..].chars().next() {
+                        self.cursor_position += c.len_utf8();
                     }
                 },
                 Key::Home => {
@@ -361,15 +372,10 @@ impl Widget for CommandPrompt {
             return;
         }
         
-        let display_text = if self.search_mode {
-            format!("(reverse-i-search)`{}': {}", self.search_query, self.buffer)
-        } else if let Some(ref msg) = self.status {
-            format!(":{} | {}", self.buffer, msg)
-        } else {
-            // Format with cursor position indicator
-            format!(":{}", self.buffer)
-            // We'll handle cursor rendering separately with set_cursor
-        };
+        let mut display_text = self.prefix() + &self.buffer;
+        if let (false, Some(msg)) = (self.search_mode, &self.status) {
+            display_text.push_str(&format!(" | {msg}"));
+        }
         
         let style = if self.search_mode {
             Style::default().fg(Color::Blue)
@@ -381,5 +387,57 @@ impl Widget for CommandPrompt {
         
         let span = Span::styled(display_text, style);
         buf.set_span(area.x, area.y, &span, area.width);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(text: &str) -> CommandPrompt {
+        let mut prompt = CommandPrompt::new();
+        prompt.activate();
+        for c in text.chars() {
+            prompt.handle_key_event(Key::Char(c));
+        }
+        prompt
+    }
+
+    #[test]
+    fn edits_multibyte_text() {
+        let mut prompt = typed("é日x");
+        prompt.handle_key_event(Key::Left);
+        prompt.handle_key_event(Key::Backspace);
+        assert_eq!(prompt.buffer, "éx");
+        prompt.handle_key_event(Key::Left);
+        prompt.handle_key_event(Key::Right);
+        prompt.handle_key_event(Key::Char('ü'));
+        assert_eq!(prompt.buffer, "éüx");
+        prompt.handle_key_event(Key::Home);
+        prompt.handle_key_event(Key::Delete);
+        assert_eq!(prompt.buffer, "üx");
+    }
+
+    #[test]
+    fn deletes_words_backward() {
+        let mut prompt = typed("hide café crème  ");
+        prompt.handle_key_event(Key::Ctrl('w'));
+        assert_eq!(prompt.buffer, "hide café ");
+        prompt.handle_key_event(Key::Ctrl('w'));
+        prompt.handle_key_event(Key::Ctrl('w'));
+        prompt.handle_key_event(Key::Ctrl('w'));
+        assert_eq!(prompt.buffer, "");
+    }
+
+    #[test]
+    fn cursor_column_counts_wide_characters() {
+        assert_eq!(typed("é日").cursor_column(), Some(4));
+        assert_eq!(CommandPrompt::new().cursor_column(), None);
+    }
+
+    #[test]
+    fn numbers_jump_to_a_line() {
+        let (_, result) = typed("42").handle_key_event(Key::Char('\n'));
+        assert!(matches!(result, CommandInputResult::LineJump(42)));
     }
 }
