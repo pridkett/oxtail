@@ -3,7 +3,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone};
+use jiff::civil::DateTime;
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use regex::{Captures, Regex};
 use serde::de::IgnoredAny;
 use rmcp::schemars::{self, JsonSchema};
@@ -37,7 +39,7 @@ impl Level {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct LineMeta {
-    pub time: Option<DateTime<Local>>,
+    pub time: Option<Timestamp>,
     pub level: Option<Level>,
     pub is_json: bool,
 }
@@ -92,7 +94,7 @@ impl JsonFields {
     }
 }
 
-fn json_time(value: &Value) -> Option<DateTime<Local>> {
+fn json_time(value: &Value) -> Option<Timestamp> {
     match value {
         Value::String(text) => parse_time(text),
         Value::Number(number) => {
@@ -105,8 +107,7 @@ fn json_time(value: &Value) -> Option<DateTime<Local>> {
                 n if n >= 1e8 => n,
                 _ => return None,
             };
-            let time = DateTime::from_timestamp_micros((seconds * 1e6) as i64)?;
-            Some(time.with_timezone(&Local))
+            Timestamp::from_microsecond((seconds * 1e6) as i64).ok()
         }
         _ => None,
     }
@@ -167,7 +168,7 @@ static SYSLOG: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-pub fn parse_time(text: &str) -> Option<DateTime<Local>> {
+pub fn parse_time(text: &str) -> Option<Timestamp> {
     // Every format has a colon, so this quickly rules out most other lines
     if !text.contains(':') {
         return None;
@@ -176,39 +177,47 @@ pub fn parse_time(text: &str) -> Option<DateTime<Local>> {
         let nanos = found.get(7).map_or(0, |fraction| {
             format!("{:0<9}", fraction.as_str()).parse().unwrap_or(0)
         });
-        let date = NaiveDate::from_ymd_opt(number(&found, 1) as i32, number(&found, 2), number(&found, 3))?;
-        let time = date.and_hms_nano_opt(number(&found, 4), number(&found, 5), number(&found, 6), nanos)?;
+        let [year, month, day, hour, minute, second] = [1, 2, 3, 4, 5, 6].map(|i| number(&found, i));
+        let time = civil(year, month, day, hour, minute, second, nanos)?;
         return in_zone(time, found.get(8).map(|zone| zone.as_str()));
     }
     if let Some(found) = ACCESS_LOG.captures(text) {
-        let date = NaiveDate::from_ymd_opt(number(&found, 3) as i32, month(&found[2])?, number(&found, 1))?;
-        let time = date.and_hms_opt(number(&found, 4), number(&found, 5), number(&found, 6))?;
+        let [day, year, hour, minute, second] = [1, 3, 4, 5, 6].map(|i| number(&found, i));
+        let time = civil(year, month(&found[2])?, day, hour, minute, second, 0)?;
         return in_zone(time, Some(&found[7]));
     }
     let found = SYSLOG.captures(text)?;
-    let now = Local::now();
-    let in_year = |year| {
-        let date = NaiveDate::from_ymd_opt(year, month(&found[1])?, number(&found, 2))?;
-        let time = date.and_hms_opt(number(&found, 3), number(&found, 4), number(&found, 5))?;
-        in_zone(time, None)
-    };
+    let [day, hour, minute, second] = [2, 3, 4, 5].map(|i| number(&found, i));
+    let month = month(&found[1])?;
+    let in_year = |year| in_zone(civil(year, month, day, hour, minute, second, 0)?, None);
     // There's no year, so assume the most recent one that isn't in the future
+    let now = ZonedDateTime::now();
+    let tomorrow = now.timestamp() + SignedDuration::from_hours(24);
     in_year(now.year())
-        .filter(|time| *time <= now + Duration::days(1))
+        .filter(|time| *time <= tomorrow)
         .or_else(|| in_year(now.year() - 1))
 }
 
-fn number(captures: &Captures, group: usize) -> u32 {
+/// None if there's no such date or time
+fn civil(year: i16, month: i16, day: i16, hour: i16, minute: i16, second: i16, nanos: i32) -> Option<DateTime> {
+    let [month, day, hour, minute, second] = [month, day, hour, minute, second].map(|n| n as i8);
+    DateTime::new(year, month, day, hour, minute, second, nanos).ok()
+}
+
+fn number(captures: &Captures, group: usize) -> i16 {
     captures[group].parse().unwrap_or(0)
 }
 
-fn month(name: &str) -> Option<u32> {
+fn month(name: &str) -> Option<i16> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let index = MONTHS.iter().position(|month| *month == name)?;
-    Some(index as u32 + 1)
+    Some(index as i16 + 1)
 }
+
+/// The zone the user is in
+pub static LOCAL: LazyLock<TimeZone> = LazyLock::new(TimeZone::system);
 
 static ASSUME_UTC: AtomicBool = AtomicBool::new(false);
 
@@ -218,10 +227,10 @@ pub fn assume_utc() {
 }
 
 /// Times without a zone are taken to be local, unless `assume_utc` was called
-fn in_zone(time: NaiveDateTime, zone: Option<&str>) -> Option<DateTime<Local>> {
+fn in_zone(time: DateTime, zone: Option<&str>) -> Option<Timestamp> {
     let offset = match zone {
         None if ASSUME_UTC.load(Ordering::Relaxed) => 0,
-        None => return Local.from_local_datetime(&time).earliest(),
+        None => return LOCAL.to_timestamp(time).ok(),
         Some("Z") => 0,
         Some(zone) => {
             let digits: i32 = zone[1..].replace(':', "").parse().ok()?;
@@ -229,8 +238,7 @@ fn in_zone(time: NaiveDateTime, zone: Option<&str>) -> Option<DateTime<Local>> {
             if zone.starts_with('-') { -seconds } else { seconds }
         }
     };
-    let time = FixedOffset::east_opt(offset)?.from_local_datetime(&time).single()?;
-    Some(time.with_timezone(&Local))
+    Offset::from_seconds(offset).ok()?.to_timestamp(time).ok()
 }
 
 #[cfg(test)]
@@ -239,11 +247,12 @@ mod tests {
 
     fn utc(line: &str) -> Option<String> {
         let time = LineMeta::parse(line).time?;
-        Some(time.to_utc().format("%F %T%.3f").to_string())
+        Some(time.strftime("%F %T%.3f").to_string())
     }
 
     fn local(line: &str) -> Option<String> {
-        Some(LineMeta::parse(line).time?.format("%F %T%.3f").to_string())
+        let time = LineMeta::parse(line).time?;
+        Some(LOCAL.to_datetime(time).strftime("%F %T%.3f").to_string())
     }
 
     #[test]
@@ -267,8 +276,16 @@ mod tests {
     #[test]
     fn syslog_times_are_never_in_the_future() {
         let time = LineMeta::parse("Mar  4 05:06:07 host app[1]: x").time.unwrap();
-        assert_eq!(time.format("%m-%d %T").to_string(), "03-04 05:06:07");
-        assert!(time <= Local::now() + Duration::days(1));
+        assert_eq!(LOCAL.to_datetime(time).strftime("%m-%d %T").to_string(), "03-04 05:06:07");
+        assert!(time <= Timestamp::now() + SignedDuration::from_hours(24));
+    }
+
+    #[test]
+    fn copes_with_clocks_changing() {
+        // Local times that are skipped or repeated in some zones still parse
+        for line in ["2025-03-09 02:30:00 x", "2025-11-02 01:30:00 x", "2025-03-30 01:30:00 x"] {
+            assert!(LineMeta::parse(line).time.is_some(), "{line}");
+        }
     }
 
     #[test]

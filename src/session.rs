@@ -307,8 +307,13 @@ mod tests {
 
         // A socket nobody listens on is cleaned up
         drop(UnixListener::bind(folder.join("1.sock")).unwrap());
-        assert!(find_sessions(&folder).is_empty());
-        assert!(!folder.join("1.sock").exists());
+        // A process that another test is just starting can hold it open for a moment
+        let removed = (0..100).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            assert!(find_sessions(&folder).is_empty());
+            !folder.join("1.sock").exists()
+        });
+        assert!(removed);
         fs::remove_dir(&folder).unwrap();
     }
 }

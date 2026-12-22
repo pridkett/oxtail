@@ -5,6 +5,8 @@ edition = "2021"
 description = "A terminal viewer that follows log files, stdin and process output in one place"
 license = "MIT"
 rust-version = "1.88"
+# Only pick crate versions that work with the Rust version above
+resolver = "3"
 repository = "https://github.com/pridkett/oxtail"
 readme = "README.md"
 
@@ -15,8 +17,7 @@ ratatui = { version = "0.24.0", features = ["termion"] }
 termion = "2.0.3"
 anyhow = "1.0"
 regex = "1.9"
-chrono = "0.4"
-log = "0.4"
+jiff = "1.1"
 libc = "0.2"
 signal-hook = "0.3"
 rmcp = { version = "3.16", default-features = false, features = ["base64", "macros", "schemars", "server", "transport-io"] }

@@ -59,7 +59,6 @@ enum Subcommand {
 
 use std::io::{self, IsTerminal, Write};
 use std::fs::File;
-use chrono::Local;
 
 fn main() -> Result<()> {
     let mut command = Args::command().after_long_help(docs::long_help());
@@ -105,7 +104,7 @@ fn main() -> Result<()> {
         line_reader::for_each_line(io::stdin().lock(), |content| {
             line_number += 1;
             // Format the output similar to how the TUI would
-            let timestamp = Local::now().format("%H:%M:%S%.3f");
+            let timestamp = jiff::ZonedDateTime::now().strftime("%H:%M:%S%.3f");
             println!("[{timestamp}] [stdin:{line_number}] {content}");
             true
         })?;

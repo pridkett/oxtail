@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Local};
+use jiff::Timestamp;
 use regex::Regex;
 
 use crate::log_entry::LogEntry;
@@ -36,7 +36,7 @@ struct Source {
     lines: usize,
     visible: bool,
     /// Time and level of the latest line that had them, for lines that don't
-    last_time: Option<DateTime<Local>>,
+    last_time: Option<Timestamp>,
     last_level: Option<Level>,
     /// Entries from before the first line with a time
     leading: Vec<usize>,
@@ -111,7 +111,7 @@ impl LogStorage {
     }
 
     /// What entries are ordered by, with ties going to the first to arrive
-    fn key(&self, id: usize) -> (DateTime<Local>, usize) {
+    fn key(&self, id: usize) -> (Timestamp, usize) {
         let entry = &self.entries[id];
         match self.sort_by {
             SortBy::Time => self.time_key(id),
@@ -143,7 +143,7 @@ impl LogStorage {
     }
 
     /// An entry's place in time, whatever the view is sorted by
-    pub fn time_key(&self, id: usize) -> (DateTime<Local>, usize) {
+    pub fn time_key(&self, id: usize) -> (Timestamp, usize) {
         (self.entries[id].timestamp, id)
     }
 
@@ -216,7 +216,6 @@ impl LogStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
 
     fn contents(storage: &LogStorage) -> Vec<&str> {
         (0..storage.len())
@@ -226,7 +225,7 @@ mod tests {
 
     fn at(seconds: i64, source: &str, content: &str) -> LogEntry {
         let mut entry = LogEntry::new(source, content);
-        entry.logged = Some(DateTime::UNIX_EPOCH.with_timezone(&Local) + Duration::seconds(seconds));
+        entry.logged = Timestamp::from_second(seconds).ok();
         entry.timestamp = entry.logged.unwrap();
         entry
     }
