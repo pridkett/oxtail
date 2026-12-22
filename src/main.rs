@@ -26,10 +26,12 @@ Key Bindings:
   - : (colon): Enter command mode
   - Up Arrow: Scroll up one line
   - Down Arrow: Scroll down one line
+  - / (slash): Search, then n/N for next/previous match
   - PageUp: Scroll up one page
   - PageDown: Scroll down one page
     
 Commands:
+  - :filter <regex>, :filter-out <regex>, :clear
   - :show_source stdout/stderr/stdin/<filename>/all
   - :hide_source stdout/stderr/stdin/<filename>/all
   - :show_meta time/source/lines

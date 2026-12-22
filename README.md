@@ -23,6 +23,9 @@ Press `:` to enter command mode, where you can type commands to modify the displ
 - `:hide_source stdout/stderr/stdin/<filename>/all` - Hide logs from the specified source.
 - `:show_meta time/source/lines/filetype` - Show the specified metadata.
 - `:hide_meta time/source/lines/filetype` - Hide the specified metadata.
+- `:filter <regex>` - Only show lines that match. Leave out the regex to clear it.
+- `:filter-out <regex>` - Hide lines that match. Leave out the regex to clear it.
+- `:clear` - Clear both filters and the search.
 - `:q` or `:quit` - Exit the application.
 
 Command mode features include:
@@ -52,9 +55,12 @@ cargo run -- <CMD>...
 - `j`/`k` or Down/Up - Move one line
 - PageDown/PageUp - Move one page
 - `g`/`G` or Home/End - Jump to the start or end
+- `/` - Search with a regex. `n` and `N` go to the next and previous match, `ESC` clears the highlight.
 - `p` - Pause, or go back to following new lines
 - `r` - Show or hide the log's own colors
 - Mouse wheel - Scroll up/down
+
+Filters and searches ignore case unless the pattern contains a capital letter.
 
 Moving up pauses the view and highlights the current line. Reaching the end starts following again.
 

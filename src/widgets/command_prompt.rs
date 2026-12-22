@@ -8,6 +8,13 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+/// What the prompt is being used for
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PromptKind {
+    Command,
+    Search,
+}
+
 /// Result returned after command input is complete
 #[derive(Debug, Clone)]
 pub enum CommandInputResult {
@@ -19,6 +26,8 @@ pub enum CommandInputResult {
     Pending,
     /// Jump to specific line number
     LineJump(usize),
+    /// Search for a pattern
+    Search(String),
 }
 
 /// Manages command history for the command prompt
@@ -108,8 +117,11 @@ pub struct CommandPrompt {
     buffer: String,
     /// Cursor position as a byte offset, always on a character boundary
     cursor_position: usize,
+    kind: PromptKind,
     /// Command history
     history: CommandHistory,
+    /// Search history
+    searches: CommandHistory,
     /// Status message (shown after command execution)
     status: Option<String>,
     /// Whether we're in search mode
@@ -132,7 +144,9 @@ impl CommandPrompt {
         Self {
             buffer: String::new(),
             cursor_position: 0,
+            kind: PromptKind::Command,
             history: CommandHistory::new(),
+            searches: CommandHistory::new(),
             status: None,
             search_mode: false,
             search_query: String::new(),
@@ -141,8 +155,9 @@ impl CommandPrompt {
     }
     
     /// Activate the command prompt
-    pub fn activate(&mut self) {
+    pub fn activate(&mut self, kind: PromptKind) {
         self.active = true;
+        self.kind = kind;
         self.buffer.clear();
         self.cursor_position = 0;
         self.status = None;
@@ -172,9 +187,22 @@ impl CommandPrompt {
     
     /// Add a command to history
     pub fn add_to_history(&mut self, command: String) {
-        self.history.add(command);
+        self.history().add(command);
     }
     
+    /// History for whatever the prompt is being used for
+    fn history(&mut self) -> &mut CommandHistory {
+        match self.kind {
+            PromptKind::Command => &mut self.history,
+            PromptKind::Search => &mut self.searches,
+        }
+    }
+
+    fn search_history(&mut self) -> Option<String> {
+        let query = self.search_query.clone();
+        self.history().search(&query)
+    }
+
     /// Start of the character before the cursor
     fn previous_boundary(&self) -> usize {
         self.buffer[..self.cursor_position]
@@ -188,7 +216,10 @@ impl CommandPrompt {
         if self.search_mode {
             format!("(reverse-i-search)`{}': ", self.search_query)
         } else {
-            ":".to_string()
+            match self.kind {
+                PromptKind::Command => ":".to_string(),
+                PromptKind::Search => "/".to_string(),
+            }
         }
     }
 
@@ -225,7 +256,7 @@ impl CommandPrompt {
                 Key::Char(c) => {
                     // Add character to search query and search
                     self.search_query.push(c);
-                    if let Some(result) = self.history.search(&self.search_query) {
+                    if let Some(result) = self.search_history() {
                         self.buffer = result;
                         self.cursor_position = self.buffer.len();
                     }
@@ -235,7 +266,7 @@ impl CommandPrompt {
                     // Remove character from search query and search again
                     if !self.search_query.is_empty() {
                         self.search_query.pop();
-                        if let Some(result) = self.history.search(&self.search_query) {
+                        if let Some(result) = self.search_history() {
                             self.buffer = result;
                             self.cursor_position = self.buffer.len();
                         }
@@ -251,6 +282,9 @@ impl CommandPrompt {
                     return (true, CommandInputResult::Cancelled);
                 },
                 Key::Char('\n') => {
+                    if self.kind == PromptKind::Search {
+                        return (true, CommandInputResult::Search(self.buffer.clone()));
+                    }
                     // Check if the buffer contains only numbers
                     if let Ok(line_number) = self.buffer.parse::<usize>() {
                         return (true, CommandInputResult::LineJump(line_number));
@@ -340,14 +374,14 @@ impl CommandPrompt {
                 },
                 Key::Up => {
                     // Navigate command history backward
-                    if let Some(cmd) = self.history.up() {
+                    if let Some(cmd) = self.history().up() {
                         self.buffer = cmd;
                         self.cursor_position = self.buffer.len();
                     }
                 },
                 Key::Down => {
                     // Navigate command history forward
-                    if let Some(cmd) = self.history.down() {
+                    if let Some(cmd) = self.history().down() {
                         self.buffer = cmd;
                         self.cursor_position = self.buffer.len();
                     } else {
@@ -364,9 +398,12 @@ impl CommandPrompt {
 
 impl Widget for CommandPrompt {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        if !self.active && self.status.is_none() {
-            // In normal mode, just show a helpful message
-            let normal_text = "Press ':' to enter command mode";
+        if !self.active {
+            // In normal mode, show a message about the last action or some help
+            let normal_text = self
+                .status
+                .as_deref()
+                .unwrap_or("Press ':' to enter command mode, '/' to search");
             let span = Span::styled(normal_text, Style::default().fg(Color::Gray));
             buf.set_span(area.x, area.y, &span, area.width);
             return;
@@ -396,7 +433,7 @@ mod tests {
 
     fn typed(text: &str) -> CommandPrompt {
         let mut prompt = CommandPrompt::new();
-        prompt.activate();
+        prompt.activate(PromptKind::Command);
         for c in text.chars() {
             prompt.handle_key_event(Key::Char(c));
         }
