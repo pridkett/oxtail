@@ -1,12 +1,11 @@
 use ratatui::{
-    backend::Backend,
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Widget, Wrap},
+    widgets::{Block, Borders, Paragraph, Widget},
 };
-use crate::log_entry::LogEntry;
+use crate::log_storage::LogStorage;
 use crate::settings::LogSettings;
 use ansi_parser::{Output, AnsiParser};
 use unicode_width::UnicodeWidthChar;
@@ -196,14 +195,14 @@ impl LogViewer {
     }
 
     /// Handle rendering the log entries to the screen
-    fn render_logs<'a>(
+    fn render_logs(
         &self,
-        filtered_logs: &[&'a LogEntry],
+        logs: &LogStorage,
         settings: &LogSettings,
         area: Rect,
-    ) -> Paragraph<'a> {
+    ) -> Paragraph<'static> {
         // Calculate visible lines
-        let total_filtered_lines = filtered_logs.len();
+        let total_filtered_lines = logs.len();
         let log_area_height = area.height.saturating_sub(2) as usize; // Subtract 2 for the borders
         let log_area_width = area.width.saturating_sub(2) as usize; // Subtract 2 for the borders
 
@@ -220,11 +219,11 @@ impl LogViewer {
         let end = total_filtered_lines.saturating_sub(effective_scroll);
         
         // Format the visible lines based on settings
-        let display_lines: Vec<Line> = filtered_logs[start..end]
-            .iter()
+        let display_lines: Vec<Line> = (start..end)
+            .filter_map(|position| logs.get(position))
             .map(|entry| {
-                let formatted = entry.format(settings, None);
-                let style = match entry.source.as_str() {
+                let formatted = entry.format(settings);
+                let style = match &*entry.source {
                     "stderr" => Style::default().fg(Color::Red),
                     "stdout" => Style::default().fg(Color::Yellow),
                     _ => Style::default().fg(Color::White),
@@ -232,7 +231,7 @@ impl LogViewer {
                 // pad the formatted string to fit the log area width
                 let formatted = if settings.show_raw {
                     // raw mode -- need to figure out some better way to pad this
-                    let plain_len = entry.content_plain.len();
+                    let plain_len = entry.plain().len();
                     let padding = log_area_width.saturating_sub(plain_len);
                     let truncated = self.truncate_ansi(&formatted, log_area_width);
                     
@@ -299,7 +298,7 @@ pub trait LogViewerExt {
         &mut self,
         widget: LogViewer,
         area: Rect,
-        filtered_logs: &[&LogEntry],
+        logs: &LogStorage,
         settings: &LogSettings,
     );
 }
@@ -309,10 +308,10 @@ impl LogViewerExt for ratatui::Frame<'_> {
         &mut self,
         widget: LogViewer,
         area: Rect,
-        filtered_logs: &[&LogEntry],
+        logs: &LogStorage,
         settings: &LogSettings,
     ) {
-        let paragraph = widget.render_logs(filtered_logs, settings, area);
+        let paragraph = widget.render_logs(logs, settings, area);
         self.render_widget(paragraph, area);
     }
 }

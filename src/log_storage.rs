@@ -1,189 +1,144 @@
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::{DateTime, Local};
 use regex::Regex;
+
 use crate::log_entry::LogEntry;
 use crate::settings::{LogSettings, SourceVisibility};
 
-/// Manages log entries from a single source
-pub struct LogSource {
-    name: String,
-    entries: Vec<LogEntry>,
-    next_line_number: usize,
-    has_new_entries: bool,
-    visible: bool,
-}
-
-impl LogSource {
-    pub fn new(name: String) -> Self {
-        Self {
-            name,
-            entries: Vec::new(),
-            next_line_number: 1, // Start from 1 for human readability
-            has_new_entries: false,
-            visible: true, // Default to visible
-        }
-    }
-    
-    pub fn add_entry(&mut self, mut entry: LogEntry) -> &LogEntry {
-        entry.line_number = self.next_line_number;
-        self.next_line_number += 1;
-        self.entries.push(entry);
-        self.has_new_entries = true;
-        self.entries.last().unwrap()
-    }
-    
-    pub fn get_entries(&self, filter: &Filter) -> Vec<&LogEntry> {
-        self.entries.iter()
-            .filter(|e| filter.check(e))
-            .collect()
-    }
-    
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-    
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
-    }
-    
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-    
-    pub fn has_new_entries(&self) -> bool {
-        self.has_new_entries
-    }
-    
-    pub fn clear_new_entries_flag(&mut self) {
-        self.has_new_entries = false;
-    }
-}
-
 /// Encapsulates filtering logic for log entries
-pub struct Filter {
-    pub sources: SourceVisibility,
-    pub filter_in: Option<Regex>,
-    pub filter_out: Option<Regex>,
+#[derive(Default)]
+struct Filter {
+    sources: SourceVisibility,
+    filter_in: Option<Regex>,
+    filter_out: Option<Regex>,
 }
 
 impl Filter {
-    pub fn new() -> Self {
-        Self {
-            sources: SourceVisibility::default(),
-            filter_in: None,
-            filter_out: None,
-        }
-    }
-    
-    /// Check if an entry passes all filter criteria
-    pub fn check(&self, entry: &LogEntry) -> bool {
-        // Check source visibility
-        if !self.sources.is_visible(&entry.source) {
-            return false;
-        }
-        
-        // Check filter_in (entry must match)
-        if let Some(regex) = &self.filter_in {
-            if !regex.is_match(&entry.content_plain) {
-                return false;
-            }
-        }
-        
-        // Check filter_out (entry must NOT match)
-        if let Some(regex) = &self.filter_out {
-            if regex.is_match(&entry.content_plain) {
-                return false;
-            }
-        }
-        
-        true
+    /// Check everything except source visibility, which is cached per source
+    fn matches(&self, entry: &LogEntry) -> bool {
+        let included = |regex: &Regex| regex.is_match(entry.plain());
+        self.filter_in.as_ref().map_or(true, included)
+            && !self.filter_out.as_ref().is_some_and(included)
     }
 }
 
-/// Main component that aggregates log sources and handles filtering
+struct Source {
+    name: Arc<str>,
+    lines: usize,
+    visible: bool,
+}
+
+/// Holds every log entry, plus an ordered view of the ones that pass the filter.
+///
+/// The view is kept up to date as entries arrive, so drawing and scrolling
+/// don't depend on how many entries there are.
+#[derive(Default)]
 pub struct LogStorage {
-    sources: HashMap<String, LogSource>,
+    /// Every entry in order of arrival. An entry's index is its id.
+    entries: Vec<LogEntry>,
+    /// Ids of entries that pass the filter, ordered by time once committed
+    view: Vec<usize>,
+    /// How much of the view is known to be in order
+    committed: usize,
+    sources: HashMap<Arc<str>, Source>,
     filter: Filter,
-    active_source: Option<String>,
 }
 
 impl LogStorage {
     pub fn new() -> Self {
-        Self {
-            sources: HashMap::new(),
-            filter: Filter::new(),
-            active_source: None,
+        Self::default()
+    }
+
+    /// Add an entry. Call `commit` after a batch to put the view in order.
+    pub fn add_entry(&mut self, mut entry: LogEntry) {
+        if !self.sources.contains_key(&entry.source) {
+            let source = Source {
+                name: entry.source.clone(),
+                lines: 0,
+                visible: self.filter.sources.is_visible(&entry.source),
+            };
+            self.sources.insert(entry.source.clone(), source);
         }
-    }
-    
-    pub fn add_source(&mut self, name: String) -> &mut LogSource {
-        self.sources.entry(name.clone()).or_insert_with(|| LogSource::new(name.clone()));
-        self.sources.get_mut(&name).unwrap()
-    }
-    
-    pub fn get_source(&self, name: &str) -> Option<&LogSource> {
-        self.sources.get(name)
-    }
-    
-    pub fn set_active_source(&mut self, name: Option<String>) {
-        self.active_source = name;
-    }
-    
-    pub fn get_active_source(&self) -> &Option<String> {
-        &self.active_source
-    }
-    
-    pub fn add_entry(&mut self, entry: LogEntry) {
-        let source_name = entry.source.clone();
-        let source = self.add_source(source_name);
-        source.add_entry(entry);
-    }
-    
-    pub fn get_filtered_entries(&self) -> Vec<&LogEntry> {
-        let mut result = Vec::new();
-        
-        // Get entries from each source that pass the filter
-        for source in self.sources.values() {
-            result.extend(source.get_entries(&self.filter));
+        let source = self.sources.get_mut(&entry.source).unwrap();
+        source.lines += 1;
+        entry.line_number = source.lines;
+        entry.source = source.name.clone(); // Share one copy of the name
+
+        if source.visible && self.filter.matches(&entry) {
+            self.view.push(self.entries.len());
         }
-        
-        // Sort by timestamp for a unified view
-        result.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
-        
-        result
+        self.entries.push(entry);
     }
-    
+
+    /// Entries are ordered by time, then by arrival
+    fn key(entries: &[LogEntry], id: usize) -> (DateTime<Local>, usize) {
+        (entries[id].timestamp, id)
+    }
+
+    /// Put newly added entries in their place in the view
+    pub fn commit(&mut self) {
+        let entries = &self.entries;
+        let key = |id: usize| Self::key(entries, id);
+        let (sorted, added) = self.view.split_at(self.committed);
+        if let Some(earliest) = added.iter().map(|&id| key(id)).min() {
+            // Usually everything new belongs at the end, leaving little to sort
+            let start = sorted.partition_point(|&id| key(id) < earliest);
+            self.view[start..].sort_by_key(|&id| key(id));
+        }
+        self.committed = self.view.len();
+    }
+
+    /// Number of entries that pass the filter
+    pub fn len(&self) -> usize {
+        self.view.len()
+    }
+
+    /// The entry at a position in the view
+    pub fn get(&self, position: usize) -> Option<&LogEntry> {
+        self.view.get(position).map(|&id| &self.entries[id])
+    }
+
     pub fn update_filter_from_settings(&mut self, settings: &LogSettings) {
         self.filter.sources = settings.sources.clone();
+        self.rebuild();
     }
-    
-    pub fn total_entries(&self) -> usize {
-        self.sources.values().map(|s| s.len()).sum()
-    }
-    
-    // Check if there are new entries in any visible source that are currently filtered in
-    pub fn has_new_visible_entries(&self) -> bool {
-        if let Some(active) = &self.active_source {
-            if let Some(source) = self.sources.get(active) {
-                return source.has_new_entries() && source.is_visible();
-            }
-        }
-        
-        // If no active source, check all visible sources
-        self.sources.values()
-            .any(|source| source.has_new_entries() && source.is_visible())
-    }
-    
-    // Clear the new entries flags on all sources
-    pub fn clear_new_entries_flags(&mut self) {
+
+    fn rebuild(&mut self) {
         for source in self.sources.values_mut() {
-            source.clear_new_entries_flag();
+            source.visible = self.filter.sources.is_visible(&source.name);
         }
+        let (sources, filter) = (&self.sources, &self.filter);
+        self.view.clear();
+        self.view.extend(
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| sources[&entry.source].visible && filter.matches(entry))
+                .map(|(id, _)| id),
+        );
+        self.committed = 0;
+        self.commit();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
+
+    fn contents(storage: &LogStorage) -> Vec<&str> {
+        (0..storage.len())
+            .map(|i| storage.get(i).unwrap().plain())
+            .collect()
+    }
+
+    fn at(seconds: i64, source: &str, content: &str) -> LogEntry {
+        let mut entry = LogEntry::new(source, content);
+        entry.timestamp = DateTime::UNIX_EPOCH.with_timezone(&Local) + Duration::seconds(seconds);
+        entry
+    }
 
     #[test]
     fn hides_sources_with_capitals_in_their_name() {
@@ -193,7 +148,37 @@ mod tests {
         let mut settings = LogSettings::default();
         settings.sources.set("App.log", false);
         storage.update_filter_from_settings(&settings);
-        let visible: Vec<_> = storage.get_filtered_entries().iter().map(|e| e.source.as_str()).collect();
-        assert_eq!(visible, ["b.log"]);
+        assert_eq!(contents(&storage), ["two"]);
+
+        // New entries respect it too
+        storage.add_entry(LogEntry::new("App.log", "three"));
+        storage.add_entry(LogEntry::new("b.log", "four"));
+        storage.commit();
+        assert_eq!(contents(&storage), ["two", "four"]);
+    }
+
+    #[test]
+    fn merges_late_entries_by_time() {
+        let mut storage = LogStorage::new();
+        for (time, text) in [(1, "a1"), (3, "a3"), (5, "a5")] {
+            storage.add_entry(at(time, "a", text));
+        }
+        storage.commit();
+        for (time, text) in [(4, "b4"), (2, "b2"), (3, "b3"), (6, "b6")] {
+            storage.add_entry(at(time, "b", text));
+        }
+        storage.commit();
+        assert_eq!(contents(&storage), ["a1", "b2", "a3", "b3", "b4", "a5", "b6"]);
+    }
+
+    #[test]
+    fn numbers_lines_per_source() {
+        let mut storage = LogStorage::new();
+        for (time, source) in [(1, "a"), (2, "b"), (3, "a")] {
+            storage.add_entry(at(time, source, "x"));
+        }
+        storage.commit();
+        let numbers: Vec<_> = (0..3).map(|i| storage.get(i).unwrap().line_number).collect();
+        assert_eq!(numbers, [1, 1, 2]);
     }
 }
