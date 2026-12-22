@@ -22,7 +22,7 @@ use crate::log_entry::LogEntry;
 use crate::log_storage::LogStorage;
 use crate::settings::LogSettings;
 use crate::commands::{self, CommandResult};
-use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer, LogViewerExt};
+use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer};
 
 // Report clicks and the wheel (1000) using coordinates that work on wide terminals (1006)
 const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
@@ -108,7 +108,6 @@ impl App {
     /// Take in waiting entries. Returns whether there were any.
     fn ingest(&mut self, rx: &Receiver<LogEntry>) -> bool {
         let started = Instant::now();
-        let previous_count = self.logs.len();
         let mut received = false;
         while let Ok(entry) = rx.try_recv() {
             self.logs.add_entry(entry);
@@ -119,18 +118,19 @@ impl App {
         }
         if received {
             self.logs.commit();
-            self.viewer.adjust_for_new_entries(self.logs.len() - previous_count);
+            self.viewer.sync(&self.logs);
         }
         received
     }
 
-    fn draw(&self, f: &mut Frame) {
+    fn draw(&mut self, f: &mut Frame) {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(1), Constraint::Length(1)])
             .split(f.size());
 
-        f.render_log_viewer(self.viewer.clone(), chunks[0], &self.logs, &self.settings);
+        self.viewer
+            .render(chunks[0], f.buffer_mut(), &self.logs, &self.settings);
         f.render_widget(self.prompt.clone(), chunks[1]);
         if let Some(column) = self.prompt.cursor_column() {
             let last_column = chunks[1].right().saturating_sub(1);
@@ -142,7 +142,7 @@ impl App {
     fn handle_event(&mut self, event: Event, terminal_height: u16) -> ControlFlow<()> {
         match event {
             Event::Key(key) if self.prompt.is_active() => self.handle_prompt_key(key),
-            Event::Key(key) => self.handle_key(key, terminal_height),
+            Event::Key(key) => self.handle_key(key),
             Event::Mouse(mouse) => {
                 self.handle_mouse(mouse, terminal_height);
                 ControlFlow::Continue(())
@@ -158,6 +158,7 @@ impl App {
                 match commands::execute_command(&cmd, &mut self.settings) {
                     CommandResult::Success(_) => {
                         self.logs.update_filter_from_settings(&self.settings);
+                        self.viewer.sync(&self.logs);
                         self.prompt.add_to_history(cmd);
                         self.prompt.deactivate();
                     }
@@ -170,43 +171,27 @@ impl App {
             CommandInputResult::Cancelled => self.prompt.deactivate(),
             CommandInputResult::Pending => {}
             CommandInputResult::LineJump(line) => {
-                self.viewer.jump_to_line(line, self.logs.len());
+                self.viewer.jump_to(line.saturating_sub(1), &self.logs);
                 self.prompt.deactivate();
             }
         }
         ControlFlow::Continue(())
     }
 
-    fn handle_key(&mut self, key: Key, terminal_height: u16) -> ControlFlow<()> {
-        let page = (terminal_height as usize).saturating_sub(3);
-        let total_lines = self.logs.len();
+    fn handle_key(&mut self, key: Key) -> ControlFlow<()> {
+        let logs = &self.logs;
         match key {
             Key::Char('q') => return ControlFlow::Break(()),
             Key::Char(':') => self.prompt.activate(),
             Key::Char('r') => self.settings.show_raw = !self.settings.show_raw,
-            Key::Char('p') => {
-                self.viewer.set_paused(!self.viewer.is_paused());
-            }
+            Key::Char('p') => self.viewer.toggle_paused(logs),
             // Vim-style navigation
-            Key::Char('j') | Key::Down => {
-                self.viewer.scroll_down(1);
-            }
-            Key::Char('k') | Key::Up => {
-                self.viewer.scroll_up(1, total_lines);
-            }
-            // Beginning/end navigation
-            Key::Char('g') | Key::Char('<') => {
-                self.viewer.jump_to_start(total_lines);
-            }
-            Key::Char('G') | Key::Char('>') => {
-                self.viewer.jump_to_end();
-            }
-            Key::PageUp => {
-                self.viewer.page_up(page, total_lines);
-            }
-            Key::PageDown => {
-                self.viewer.page_down(page);
-            }
+            Key::Char('j') | Key::Down => self.viewer.move_down(1, logs),
+            Key::Char('k') | Key::Up => self.viewer.move_up(1, logs),
+            Key::Char('g') | Key::Char('<') | Key::Home => self.viewer.jump_to(0, logs),
+            Key::Char('G') | Key::Char('>') | Key::End => self.viewer.jump_to_end(logs),
+            Key::PageUp => self.viewer.page_up(logs),
+            Key::PageDown => self.viewer.page_down(logs),
             _ => {}
         }
         ControlFlow::Continue(())
@@ -215,10 +200,10 @@ impl App {
     fn handle_mouse(&mut self, mouse: MouseEvent, terminal_height: u16) {
         match mouse {
             MouseEvent::Press(MouseButton::WheelUp, _, _) => {
-                self.viewer.scroll_up(3, self.logs.len());
+                self.viewer.scroll_up(3, &self.logs);
             }
             MouseEvent::Press(MouseButton::WheelDown, _, _) => {
-                self.viewer.scroll_down(3);
+                self.viewer.scroll_down(3, &self.logs);
             }
             // Clicking the command prompt activates it
             MouseEvent::Press(MouseButton::Left, _, y)

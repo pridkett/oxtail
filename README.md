@@ -47,11 +47,16 @@ cargo run -- <CMD>...
 ## Keyboard Controls
 
 - `q` - Quit the application
-- `:` - Enter command mode
+- `:` - Enter command mode. Type a number to jump to that line.
 - `ESC` - Exit command mode
-- Up/Down arrows - Scroll one line up/down
-- PageUp/PageDown - Scroll one page up/down
+- `j`/`k` or Down/Up - Move one line
+- PageDown/PageUp - Move one page
+- `g`/`G` or Home/End - Jump to the start or end
+- `p` - Pause, or go back to following new lines
+- `r` - Show or hide the log's own colors
 - Mouse wheel - Scroll up/down
+
+Moving up pauses the view and highlights the current line. Reaching the end starts following again.
 
 Oxtail captures the mouse, so hold Shift (Option in iTerm2, Fn in Terminal.app) while dragging to select text.
 

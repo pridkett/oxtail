@@ -38,46 +38,22 @@ impl LogEntry {
         }
     }
     
-    // Format the entry according to settings
-    pub fn format(&self, settings: &LogSettings) -> String {
-        let mut parts = Vec::new();
-
-        // Add line number if enabled
+    /// The metadata shown before the content, according to settings
+    pub fn prefix(&self, settings: &LogSettings) -> String {
+        let mut prefix = String::new();
         if settings.show_line_numbers {
-            parts.push(format!("[{:>6}]", self.line_number));
+            prefix.push_str(&format!("[{:>6}] ", self.line_number));
         }
-        
-        // Add timestamp if enabled
         if settings.show_time {
-            parts.push(format!("[{}]", self.timestamp.format("%Y-%m-%d %H:%M:%S")));
+            prefix.push_str(&format!("[{}] ", self.timestamp.format("%Y-%m-%d %H:%M:%S")));
         }
-        
-        // Add source label if enabled
         if settings.show_source_labels {
-            parts.push(format!("[{}]", self.source.to_uppercase()));
+            prefix.push_str(&format!("[{}] ", self.source.to_uppercase()));
         }
-        
-        // Choose between raw content (with ANSI codes) or plain content
-        let display_content = if settings.show_raw {
-            self.content.as_str()
-        } else {
-            self.plain()
-        };
-        
-        // Add the content with file type indicator if enabled
-        let content_with_type = if settings.show_file_type {
-            if self.is_json {
-                format!("\u{e60b} {}", display_content)
-            } else {
-                format!("  {}", display_content)
-            }
-        } else {
-            display_content.to_string()
-        };
-        
-        parts.push(content_with_type);
-        
-        parts.join(" ")
+        if settings.show_file_type {
+            prefix.push_str(if self.is_json { "\u{e60b} " } else { "  " });
+        }
+        prefix
     }
 
     /// The content without ANSI codes
