@@ -1,5 +1,6 @@
 //! Finds the time and level a log line was written with.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone};
@@ -207,9 +208,17 @@ fn month(name: &str) -> Option<u32> {
     Some(index as u32 + 1)
 }
 
-/// Times without a zone are taken to be local
+static ASSUME_UTC: AtomicBool = AtomicBool::new(false);
+
+/// Take times without a zone to be UTC. Set this before reading any lines.
+pub fn assume_utc() {
+    ASSUME_UTC.store(true, Ordering::Relaxed);
+}
+
+/// Times without a zone are taken to be local, unless `assume_utc` was called
 fn in_zone(time: NaiveDateTime, zone: Option<&str>) -> Option<DateTime<Local>> {
     let offset = match zone {
+        None if ASSUME_UTC.load(Ordering::Relaxed) => 0,
         None => return Local.from_local_datetime(&time).earliest(),
         Some("Z") => 0,
         Some(zone) => {
