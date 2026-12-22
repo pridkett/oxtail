@@ -69,4 +69,4 @@ cargo run -- <CMD>...
 
 ## License
 
-MIT License
+MIT. See [LICENSE](LICENSE).
