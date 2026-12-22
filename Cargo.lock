@@ -487,6 +487,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "signal-hook",
  "strip-ansi-escapes",
  "termion",
  "unicode-width 0.2.0",
