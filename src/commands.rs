@@ -53,6 +53,15 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
             CommandResult::Success(())
         },
         
+        "wrap" => {
+            settings.wrap = match parts.get(1) {
+                Some(&"on") => true,
+                Some(&"off") => false,
+                _ => return CommandResult::Error("Turn wrapping on or off".to_string()),
+            };
+            CommandResult::Success(())
+        },
+        
         "sort" => {
             settings.sort_by = match parts.get(1) {
                 Some(&"time") => SortBy::Time,

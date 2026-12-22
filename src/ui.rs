@@ -28,7 +28,7 @@ use crate::log_storage::LogStorage;
 use crate::sources::{Message, Sources};
 use crate::settings::{parse_pattern, LogSettings};
 use crate::commands::{self, CommandResult};
-use crate::widgets::{CommandPrompt, CommandInputResult, LogViewer, PromptKind};
+use crate::widgets::{Content, CommandPrompt, CommandInputResult, LogViewer, PromptKind};
 
 // Report clicks and the wheel (1000) using coordinates that work on wide terminals (1006)
 const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
@@ -93,6 +93,9 @@ const INGEST_BUDGET: Duration = Duration::from_millis(25);
 
 /// How long to wait for input before checking for new entries
 const IDLE_WAIT: Duration = Duration::from_millis(30);
+
+/// Columns to move when scrolling sideways
+const SIDEWAYS_STEP: usize = 20;
 
 struct App {
     logs: LogStorage,
@@ -179,8 +182,9 @@ impl App {
             .constraints([Constraint::Min(1), Constraint::Length(1)])
             .split(f.size());
 
+        let content = Content { logs: &self.logs, settings: &self.settings };
         self.viewer
-            .render(chunks[0], f.buffer_mut(), &self.logs, &self.settings, &self.sources.summary());
+            .render(chunks[0], f.buffer_mut(), content, &self.sources.summary());
         if self.show_sources {
             self.draw_sources(f, chunks[0]);
         }
@@ -259,7 +263,7 @@ impl App {
             CommandInputResult::Cancelled => self.prompt.deactivate(),
             CommandInputResult::Pending => {}
             CommandInputResult::LineJump(line) => {
-                self.viewer.jump_to(line.saturating_sub(1), &self.logs);
+                self.viewer.jump_to(line.saturating_sub(1), Content { logs: &self.logs, settings: &self.settings });
                 self.prompt.deactivate();
             }
         }
@@ -268,7 +272,7 @@ impl App {
 
     fn handle_key(&mut self, key: Key) -> ControlFlow<()> {
         self.prompt.set_status(None);
-        let logs = &self.logs;
+        let content = Content { logs: &self.logs, settings: &self.settings };
         match key {
             Key::Char('q') | Key::Ctrl('c') => return ControlFlow::Break(()),
             Key::Char(':') => self.prompt.activate(PromptKind::Command),
@@ -281,14 +285,21 @@ impl App {
             Key::Esc if self.show_sources => self.show_sources = false,
             Key::Esc => self.settings.search = None,
             Key::Char('r') => self.settings.show_raw = !self.settings.show_raw,
-            Key::Char('p') => self.viewer.toggle_paused(logs),
+            Key::Char('p') => self.viewer.toggle_paused(content),
             // Vim-style navigation
-            Key::Char('j') | Key::Down => self.viewer.move_down(1, logs),
-            Key::Char('k') | Key::Up => self.viewer.move_up(1, logs),
-            Key::Char('g') | Key::Char('<') | Key::Home => self.viewer.jump_to(0, logs),
-            Key::Char('G') | Key::Char('>') | Key::End => self.viewer.jump_to_end(logs),
-            Key::PageUp => self.viewer.page_up(logs),
-            Key::PageDown => self.viewer.page_down(logs),
+            Key::Char('j') | Key::Down => self.viewer.move_down(content),
+            Key::Char('k') | Key::Up => self.viewer.move_up(content),
+            Key::Char('g') | Key::Char('<') | Key::Home => self.viewer.jump_to(0, content),
+            Key::Char('G') | Key::Char('>') | Key::End => self.viewer.jump_to_end(content),
+            Key::Char('w') => self.settings.wrap = !self.settings.wrap,
+            Key::Char('h' | 'l') | Key::Left | Key::Right if self.settings.wrap => {
+                let hint = "Press w to turn off wrapping and scroll sideways";
+                self.prompt.set_status(Some(hint.to_string()));
+            }
+            Key::Char('h') | Key::Left => self.viewer.scroll_left(SIDEWAYS_STEP),
+            Key::Char('l') | Key::Right => self.viewer.scroll_right(SIDEWAYS_STEP),
+            Key::PageUp => self.viewer.page_up(content),
+            Key::PageDown => self.viewer.page_down(content),
             _ => {}
         }
         ControlFlow::Continue(())
@@ -323,7 +334,7 @@ impl App {
 
     fn go_to_match(&mut self, found: Option<usize>, otherwise: &str) {
         match found {
-            Some(position) => self.viewer.jump_to(position, &self.logs),
+            Some(position) => self.viewer.jump_to(position, Content { logs: &self.logs, settings: &self.settings }),
             None => self.prompt.set_status(Some(otherwise.to_string())),
         }
     }
@@ -331,10 +342,10 @@ impl App {
     fn handle_mouse(&mut self, mouse: MouseEvent, size: Rect) {
         match mouse {
             MouseEvent::Press(MouseButton::WheelUp, _, _) => {
-                self.viewer.scroll_up(3, &self.logs);
+                self.viewer.scroll_up(3, Content { logs: &self.logs, settings: &self.settings });
             }
             MouseEvent::Press(MouseButton::WheelDown, _, _) => {
-                self.viewer.scroll_down(3, &self.logs);
+                self.viewer.scroll_down(3, Content { logs: &self.logs, settings: &self.settings });
             }
             // Clicking the summary in the corner lists the sources
             MouseEvent::Press(MouseButton::Left, x, 1)
