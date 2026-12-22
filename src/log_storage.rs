@@ -24,6 +24,9 @@ impl Filter {
     }
 }
 
+/// Identifies an entry by its place in the ordering
+pub type EntryKey = (DateTime<Local>, usize);
+
 struct Source {
     name: Arc<str>,
     lines: usize,
@@ -73,7 +76,7 @@ impl LogStorage {
     }
 
     /// Entries are ordered by time, then by arrival
-    fn key(entries: &[LogEntry], id: usize) -> (DateTime<Local>, usize) {
+    fn key(entries: &[LogEntry], id: usize) -> EntryKey {
         (entries[id].timestamp, id)
     }
 
@@ -98,6 +101,17 @@ impl LogStorage {
     /// The entry at a position in the view
     pub fn get(&self, position: usize) -> Option<&LogEntry> {
         self.view.get(position).map(|&id| &self.entries[id])
+    }
+
+    pub fn key_at(&self, position: usize) -> Option<EntryKey> {
+        self.view.get(position).map(|&id| Self::key(&self.entries, id))
+    }
+
+    /// Position of an entry, or of its nearest neighbour if it's hidden
+    pub fn position_of(&self, key: EntryKey) -> usize {
+        self.view
+            .partition_point(|&id| Self::key(&self.entries, id) < key)
+            .min(self.len().saturating_sub(1))
     }
 
     pub fn update_filter_from_settings(&mut self, settings: &LogSettings) {
