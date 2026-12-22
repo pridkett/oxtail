@@ -64,7 +64,7 @@ struct Args {
     cmd: Vec<String>,
 }
 
-use std::io::{self, BufRead};
+use std::io::{self, IsTerminal};
 use std::fs::File;
 use chrono::Local;
 
@@ -72,7 +72,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     // Only show help if we have no inputs at all (no files, no command, and no stdin)
-    if args.files.is_empty() && args.cmd.is_empty() && atty::is(atty::Stream::Stdin) {
+    if args.files.is_empty() && args.cmd.is_empty() && io::stdin().is_terminal() {
         Args::command().print_help().context("Failed to print help")?;
         println!();
         return Ok(());
@@ -81,7 +81,7 @@ fn main() -> Result<()> {
     // Check if we can access /dev/tty for keyboard input
     // This is required for the TUI to work with stdin piping
     let has_tty_access = File::open("/dev/tty").is_ok();
-    let has_stdin_pipe = !atty::is(atty::Stream::Stdin);
+    let has_stdin_pipe = !io::stdin().is_terminal();
     let stdin_only = has_stdin_pipe && args.files.is_empty() && args.cmd.is_empty();
     
     // Use non-interactive mode when:
@@ -92,24 +92,14 @@ fn main() -> Result<()> {
     if use_non_interactive {
         // SIMPLE MODE: Process stdin and format output without a TUI
         // This mode works even when stdin is piped
-        let stdin = io::stdin();
-        let mut reader = stdin.lock();
-        let mut buffer = String::new();
         let mut line_number = 0;
-        
-        while reader.read_line(&mut buffer)? > 0 {
-            let content = buffer.trim_end().to_string();
-            if !content.is_empty() {
-                // Format the output similar to how the TUI would
-                let timestamp = Local::now();
-                println!("[{}] [stdin:{}] {}", 
-                    timestamp.format("%H:%M:%S%.3f"),
-                    line_number,
-                    content);
-                line_number += 1;
-            }
-            buffer.clear();
-        }
+        line_reader::for_each_line(io::stdin().lock(), |content| {
+            line_number += 1;
+            // Format the output similar to how the TUI would
+            let timestamp = Local::now().format("%H:%M:%S%.3f");
+            println!("[{timestamp}] [stdin:{line_number}] {content}");
+            true
+        })?;
         
         return Ok(());
     } else {

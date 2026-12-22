@@ -98,9 +98,12 @@ impl FileTail {
     }
 
     fn flush_partial(&mut self, emit: &mut impl FnMut(&str, String) -> bool) -> bool {
+        if self.partial.is_empty() {
+            return true;
+        }
         let line = decode_line(&self.partial);
         self.partial.clear();
-        line.is_empty() || emit(&self.source, line)
+        emit(&self.source, line)
     }
 }
 
@@ -201,6 +204,18 @@ mod tests {
         assert!(poll(&mut tail).is_empty());
         append(&path, "three\n");
         assert_eq!(poll(&mut tail), ["three"]);
+    }
+
+    #[test]
+    fn keeps_blank_lines_so_numbers_match_the_file() {
+        let dir = TempDir::new();
+        let path = dir.0.join("a.log");
+        append(&path, "one\n\nthree\n");
+        let mut tail = FileTail::open(&path, "a.log".into()).unwrap();
+        assert_eq!(poll(&mut tail), ["one", "", "three"]);
+        for _ in 0..=PARTIAL_LINE_POLLS {
+            assert!(poll(&mut tail).is_empty());
+        }
     }
 
     #[test]

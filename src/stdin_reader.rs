@@ -11,7 +11,7 @@ use crate::sources::Message;
 pub fn start_reading_stdin(tx: Sender<Message>) {
     thread::spawn(move || {
         let _ = for_each_line(io::stdin().lock(), |line| {
-            line.is_empty() || tx.send(Message::Entry(LogEntry::new("stdin", line))).is_ok()
+            tx.send(Message::Entry(LogEntry::new("stdin", line))).is_ok()
         });
         let _ = tx.send(Message::StdinClosed);
     });
