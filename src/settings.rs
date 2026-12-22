@@ -78,6 +78,8 @@ pub struct LogSettings {
     pub show_source_labels: bool,
     pub show_line_numbers: bool,
     pub show_file_type: bool,
+    /// Break long lines into several rows instead of cutting them off
+    pub wrap: bool,
     pub show_raw: bool, // When true, shows content with ANSI codes, otherwise shows plain content
 }
 
@@ -94,6 +96,7 @@ impl Default for LogSettings {
             show_source_labels: true,
             show_line_numbers: false,
             show_file_type: false,
+            wrap: true,
             show_raw: false, // Default to plain text (no ANSI codes)
         }
     }

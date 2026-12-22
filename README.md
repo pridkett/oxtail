@@ -27,6 +27,7 @@ Press `:` to enter command mode, where you can type commands to modify the displ
 - `:filter-out <regex>` - Hide lines that match. Leave out the regex to clear it.
 - `:level trace/debug/info/warn/error/fatal/all` - Only show lines at this level or above. Lines without a level are hidden.
 - `:sort time/arrival` - Order lines by the time written in them (the default) or by when oxtail read them.
+- `:wrap on/off` - Wrap long lines (the default) or cut them off at the edge.
 - `:clear` - Clear the filters, level and the search.
 - `:restart` - Restart the command, stopping it first if it's still running.
 - `:q` or `:quit` - Exit the application.
@@ -68,6 +69,8 @@ cargo run -- <CMD>...
 - `s` - Show the status of each source. Clicking the summary in the top right does the same.
 - `R` - Restart the command after it stops
 - `p` - Pause, or go back to following new lines
+- `w` - Turn wrapping of long lines on or off
+- `h`/`l` or Left/Right - Scroll sideways when wrapping is off
 - `r` - Show or hide the log's own colors
 - Mouse wheel - Scroll up/down
 
