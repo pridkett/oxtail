@@ -1,4 +1,5 @@
-use crate::settings::{parse_pattern, LogSettings};
+use crate::log_meta::Level;
+use crate::settings::{parse_pattern, LogSettings, SortBy};
 
 pub enum CommandResult {
     Success(()),  // Changed to unit type as we don't use the string value
@@ -38,7 +39,28 @@ pub fn execute_command(cmd: &str, settings: &mut LogSettings) -> CommandResult {
             CommandResult::Success(())
         },
         
+        "level" => {
+            settings.min_level = match parts.get(1) {
+                None | Some(&"all") => None,
+                Some(name) => match Level::parse(name) {
+                    Some(level) => Some(level),
+                    None => return CommandResult::Error(format!("Unknown level: {}", name)),
+                },
+            };
+            CommandResult::Success(())
+        },
+        
+        "sort" => {
+            settings.sort_by = match parts.get(1) {
+                Some(&"time") => SortBy::Time,
+                Some(&"arrival") => SortBy::Arrival,
+                _ => return CommandResult::Error("Sort by time or arrival".to_string()),
+            };
+            CommandResult::Success(())
+        },
+        
         "clear" => {
+            settings.min_level = None;
             settings.filter_in = None;
             settings.filter_out = None;
             settings.search = None;
@@ -130,6 +152,9 @@ mod tests {
         assert!(run(&mut settings, "filter"));
         assert!(settings.filter_in.is_none());
 
+        assert!(run(&mut settings, "level warn"));
+        assert_eq!(settings.min_level, Some(Level::Warn));
+        assert!(!run(&mut settings, "level loud"));
         assert!(run(&mut settings, "filter-out debug"));
         assert!(run(&mut settings, "clear"));
         assert!(settings.filter_out.is_none());

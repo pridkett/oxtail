@@ -10,7 +10,8 @@ use ratatui::{
 use regex::Regex;
 
 use crate::log_entry::LogEntry;
-use crate::log_storage::{EntryKey, LogStorage};
+use crate::log_meta::Level;
+use crate::log_storage::LogStorage;
 use crate::settings::LogSettings;
 
 /// Shows log entries and tracks which one is selected.
@@ -21,7 +22,7 @@ pub struct LogViewer {
     /// Position of the selected entry in the storage's view
     selected: usize,
     /// Identifies the selected entry when positions change
-    anchor: Option<EntryKey>,
+    anchor: Option<usize>,
     /// Position of the first entry on screen
     top: usize,
     /// Rows available for entries, as of the last render
@@ -58,7 +59,7 @@ impl LogViewer {
 
     fn select(&mut self, position: usize, logs: &LogStorage) {
         self.selected = position.min(logs.len().saturating_sub(1));
-        self.anchor = logs.key_at(self.selected);
+        self.anchor = logs.id_at(self.selected);
         self.following = false;
     }
 
@@ -175,10 +176,14 @@ impl LogViewer {
 }
 
 fn entry_line(entry: &LogEntry, settings: &LogSettings) -> Line<'static> {
-    let base = Style::default().fg(match &*entry.source {
-        "stderr" => Color::Red,
-        "stdout" => Color::Yellow,
-        _ => Color::White,
+    let base = Style::default().fg(match (entry.level, &*entry.source) {
+        (Some(Level::Error | Level::Fatal), _) => Color::Red,
+        (Some(Level::Warn), _) => Color::Yellow,
+        (Some(Level::Info), _) => Color::White,
+        (Some(Level::Debug | Level::Trace), _) => Color::DarkGray,
+        (None, "stderr") => Color::Red,
+        (None, "stdout") => Color::Yellow,
+        (None, _) => Color::White,
     });
     let mut spans = vec![Span::styled(entry.prefix(settings), base)];
     let content = if settings.show_raw {
@@ -195,6 +200,9 @@ fn entry_line(entry: &LogEntry, settings: &LogSettings) -> Line<'static> {
 
 fn filter_summary(settings: &LogSettings) -> String {
     let mut summary = String::new();
+    if let Some(level) = settings.min_level {
+        summary.push_str(&format!(" [{level:?} and above]"));
+    }
     if let Some(regex) = &settings.filter_in {
         summary.push_str(&format!(" [only: {regex}]"));
     }

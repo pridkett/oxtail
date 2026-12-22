@@ -5,7 +5,12 @@ use chrono::{DateTime, Local};
 use regex::Regex;
 
 use crate::log_entry::LogEntry;
-use crate::settings::{LogSettings, SourceVisibility};
+use crate::log_meta::Level;
+use crate::settings::{LogSettings, SortBy, SourceVisibility};
+
+/// How many lines at the start of a source to keep track of while waiting for
+/// the first one with a time
+const MAX_LEADING_LINES: usize = 1000;
 
 /// Encapsulates filtering logic for log entries
 #[derive(Default)]
@@ -13,6 +18,7 @@ struct Filter {
     sources: SourceVisibility,
     filter_in: Option<Regex>,
     filter_out: Option<Regex>,
+    min_level: Option<Level>,
 }
 
 impl Filter {
@@ -21,16 +27,19 @@ impl Filter {
         let included = |regex: &Regex| regex.is_match(entry.plain());
         self.filter_in.as_ref().map_or(true, included)
             && !self.filter_out.as_ref().is_some_and(included)
+            && self.min_level.map_or(true, |min| entry.level >= Some(min))
     }
 }
-
-/// Identifies an entry by its place in the ordering
-pub type EntryKey = (DateTime<Local>, usize);
 
 struct Source {
     name: Arc<str>,
     lines: usize,
     visible: bool,
+    /// Time and level of the latest line that had them, for lines that don't
+    last_time: Option<DateTime<Local>>,
+    last_level: Option<Level>,
+    /// Entries from before the first line with a time
+    leading: Vec<usize>,
 }
 
 /// Holds every log entry, plus an ordered view of the ones that pass the filter.
@@ -47,6 +56,7 @@ pub struct LogStorage {
     committed: usize,
     sources: HashMap<Arc<str>, Source>,
     filter: Filter,
+    sort_by: SortBy,
 }
 
 impl LogStorage {
@@ -60,6 +70,9 @@ impl LogStorage {
             let source = Source {
                 name: entry.source.clone(),
                 lines: 0,
+                last_time: None,
+                last_level: None,
+                leading: Vec::new(),
                 visible: self.filter.sources.is_visible(&entry.source),
             };
             self.sources.insert(entry.source.clone(), source);
@@ -69,27 +82,54 @@ impl LogStorage {
         entry.line_number = source.lines;
         entry.source = source.name.clone(); // Share one copy of the name
 
+        let id = self.entries.len();
+        if entry.is_continuation() && entry.level.is_none() {
+            entry.level = source.last_level;
+        } else {
+            source.last_level = entry.level;
+        }
+        match (entry.logged, source.last_time) {
+            (Some(time), previous) => {
+                if previous.is_none() && !source.leading.is_empty() {
+                    // Now it's clear where the lines before this one belong
+                    for id in std::mem::take(&mut source.leading) {
+                        self.entries[id].timestamp = time;
+                    }
+                    self.committed = 0;
+                }
+                source.last_time = Some(time);
+            }
+            (None, Some(previous)) => entry.timestamp = previous,
+            (None, None) if source.lines <= MAX_LEADING_LINES => source.leading.push(id),
+            (None, None) => source.leading.clear(),
+        }
+
         if source.visible && self.filter.matches(&entry) {
-            self.view.push(self.entries.len());
+            self.view.push(id);
         }
         self.entries.push(entry);
     }
 
-    /// Entries are ordered by time, then by arrival
-    fn key(entries: &[LogEntry], id: usize) -> EntryKey {
-        (entries[id].timestamp, id)
+    /// What entries are ordered by, with ties going to the first to arrive
+    fn key(&self, id: usize) -> (DateTime<Local>, usize) {
+        let entry = &self.entries[id];
+        match self.sort_by {
+            SortBy::Time => (entry.timestamp, id),
+            SortBy::Arrival => (entry.arrived, id),
+        }
     }
 
     /// Put newly added entries in their place in the view
     pub fn commit(&mut self) {
-        let entries = &self.entries;
-        let key = |id: usize| Self::key(entries, id);
-        let (sorted, added) = self.view.split_at(self.committed);
+        let mut view = std::mem::take(&mut self.view);
+        let key = |id: usize| self.key(id);
+        let (sorted, added) = view.split_at(self.committed);
         if let Some(earliest) = added.iter().map(|&id| key(id)).min() {
             // Usually everything new belongs at the end, leaving little to sort
             let start = sorted.partition_point(|&id| key(id) < earliest);
-            self.view[start..].sort_by_key(|&id| key(id));
+            view[start..].sort_by_key(|&id| key(id));
         }
+        self.view = view;
         self.committed = self.view.len();
     }
 
@@ -103,14 +143,15 @@ impl LogStorage {
         self.view.get(position).map(|&id| &self.entries[id])
     }
 
-    pub fn key_at(&self, position: usize) -> Option<EntryKey> {
-        self.view.get(position).map(|&id| Self::key(&self.entries, id))
+    pub fn id_at(&self, position: usize) -> Option<usize> {
+        self.view.get(position).copied()
     }
 
     /// Position of an entry, or of its nearest neighbour if it's hidden
-    pub fn position_of(&self, key: EntryKey) -> usize {
+    pub fn position_of(&self, id: usize) -> usize {
+        let key = self.key(id);
         self.view
-            .partition_point(|&id| Self::key(&self.entries, id) < key)
+            .partition_point(|&id| self.key(id) < key)
             .min(self.len().saturating_sub(1))
     }
 
@@ -130,6 +171,8 @@ impl LogStorage {
         self.filter.sources = settings.sources.clone();
         self.filter.filter_in = settings.filter_in.clone();
         self.filter.filter_out = settings.filter_out.clone();
+        self.filter.min_level = settings.min_level;
+        self.sort_by = settings.sort_by;
         self.rebuild();
     }
 
@@ -164,7 +207,8 @@ mod tests {
 
     fn at(seconds: i64, source: &str, content: &str) -> LogEntry {
         let mut entry = LogEntry::new(source, content);
-        entry.timestamp = DateTime::UNIX_EPOCH.with_timezone(&Local) + Duration::seconds(seconds);
+        entry.logged = Some(DateTime::UNIX_EPOCH.with_timezone(&Local) + Duration::seconds(seconds));
+        entry.timestamp = entry.logged.unwrap();
         entry
     }
 
@@ -216,6 +260,44 @@ mod tests {
         settings.filter_out = Some(Regex::new("health").unwrap());
         storage.update_filter_from_settings(&settings);
         assert_eq!(contents(&storage), ["GET /a", "GET /c"]);
+    }
+
+    fn load(lines: &[(&str, &str)]) -> LogStorage {
+        let mut storage = LogStorage::new();
+        for (source, line) in lines {
+            storage.add_entry(LogEntry::new(*source, *line));
+            storage.commit();
+        }
+        storage
+    }
+
+    #[test]
+    fn keeps_lines_without_a_time_next_to_their_neighbours() {
+        let mut storage = load(&[
+            ("a", "header"),
+            ("a", "2025-01-01 10:00:00 ERROR a1"),
+            ("a", "  at trace"),
+            ("a", "2025-01-01 10:00:02 INFO a2"),
+            ("b", "2025-01-01 10:00:01 INFO b1"),
+        ]);
+        let starts = |storage: &LogStorage| -> Vec<String> {
+            contents(storage)
+                .iter()
+                .map(|line| line.split(' ').next_back().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(starts(&storage), ["header", "a1", "trace", "b1", "a2"]);
+
+        // The trace belongs to the error, so it passes the level filter too
+        let mut settings = LogSettings::default();
+        settings.min_level = Some(Level::Warn);
+        storage.update_filter_from_settings(&settings);
+        assert_eq!(starts(&storage), ["a1", "trace"]);
+
+        settings.min_level = None;
+        settings.sort_by = SortBy::Arrival;
+        storage.update_filter_from_settings(&settings);
+        assert_eq!(starts(&storage), ["header", "a1", "trace", "a2", "b1"]);
     }
 
     #[test]

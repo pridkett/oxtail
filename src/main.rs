@@ -8,6 +8,7 @@ mod ui;
 mod settings;
 mod commands;
 mod log_entry;
+mod log_meta;
 mod log_storage;
 mod widgets;
 mod file_watcher;
@@ -31,6 +32,8 @@ Key Bindings:
   - PageDown: Scroll down one page
     
 Commands:
+  - :level trace/debug/info/warn/error/fatal/all
+  - :sort time/arrival
   - :filter <regex>, :filter-out <regex>, :clear
   - :show_source stdout/stderr/stdin/<filename>/all
   - :hide_source stdout/stderr/stdin/<filename>/all

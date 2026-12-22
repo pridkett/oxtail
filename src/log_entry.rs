@@ -1,16 +1,21 @@
 use chrono::{DateTime, Local};
+use crate::log_meta::{Level, LineMeta};
 use crate::settings::LogSettings;
-use serde::de::IgnoredAny;
 use std::sync::Arc;
 use strip_ansi_escapes::strip;
 
 pub struct LogEntry {
+    pub arrived: DateTime<Local>,
+    /// The time written in the line itself, if any
+    pub logged: Option<DateTime<Local>>,
+    /// Best known time. LogStorage improves on this using nearby lines.
     pub timestamp: DateTime<Local>,
-    pub source: Arc<str>,    // e.g., "stdout", "stderr", "file.log"
-    pub content: String,     // The actual log message
+    pub level: Option<Level>,
+    pub source: Arc<str>,     // e.g., "stdout", "stderr", "file.log"
+    pub content: String,      // The actual log message
     stripped: Option<String>, // content without ANSI codes, if it had any
-    pub is_json: bool,       // true if the content is JSON
-    pub line_number: usize,  // The line number within this stream
+    pub is_json: bool,        // true if the content is JSON
+    pub line_number: usize,   // The line number within this stream
 }
 
 impl LogEntry {
@@ -23,17 +28,18 @@ impl LogEntry {
             .contains('\x1b')
             .then(|| String::from_utf8_lossy(&strip(&content_str)).into_owned());
         
-        // Check if content is a JSON object or array
-        let plain = stripped.as_deref().unwrap_or(&content_str);
-        let is_json = plain.trim_start().starts_with(['{', '['])
-            && serde_json::from_str::<IgnoredAny>(plain).is_ok();
-            
+        let meta = LineMeta::parse(stripped.as_deref().unwrap_or(&content_str));
+        let arrived = Local::now();
+
         Self {
-            timestamp: Local::now(),
+            arrived,
+            logged: meta.time,
+            timestamp: meta.time.unwrap_or(arrived),
+            level: meta.level,
             source: source.into(),
             content: content_str,
             stripped,
-            is_json,
+            is_json: meta.is_json,
             line_number: 0, // Default value, should be set later
         }
     }
@@ -54,6 +60,11 @@ impl LogEntry {
             prefix.push_str(if self.is_json { "\u{e60b} " } else { "  " });
         }
         prefix
+    }
+
+    /// Whether this looks like part of the entry before it, such as a stack trace
+    pub fn is_continuation(&self) -> bool {
+        self.logged.is_none() && self.plain().starts_with(char::is_whitespace)
     }
 
     /// The content without ANSI codes
